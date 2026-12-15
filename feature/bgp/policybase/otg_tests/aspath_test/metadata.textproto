@@ -16,6 +16,7 @@ platform_exceptions: {
     interface_enabled: true
     default_network_instance: "default"
     skip_setting_disable_metric_propagation: true
+    match_as_path_set_unsupported: true
   }
 }
 platform_exceptions: {
@@ -35,5 +36,13 @@ platform_exceptions: {
     interface_enabled: true
     static_protocol_name: "static"
     explicit_interface_in_default_vrf: true
+  }
+}
+platform_exceptions: {
+  platform: {
+    vendor: JUNIPER
+  }
+  deviations: {
+    match_as_path_set_unsupported: true
   }
 }

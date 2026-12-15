@@ -1,4 +1,4 @@
-# TRANSCEIVER-11 (400ZR_PLUS): Telemetry: 400ZR_PLUS Optics logical channels provisioning and related telemetry.
+# TRANSCEIVER-11.2: Telemetry: 400ZR_PLUS Optics logical channels provisioning and related telemetry.
 
 ## Summary
 
@@ -30,7 +30,7 @@ telemetry.
 
 Once the ZR_PLUS link is estabished proceed to configure the following entities:
 
-### TRANSCEIVER 11.1 - Test Optical Channel and Tunable Parameters
+### TRANSCEIVER 11.2.1 - Test Optical Channel and Tunable Parameters
 *   Ensure optical channel related tunable parameters are set through the
     following OC paths such that
       * Both transceivers state is enabled
@@ -43,7 +43,7 @@ Once the ZR_PLUS link is estabished proceed to configure the following entities:
         * /components/component/optical-channel/config/target-output-power
         * /components/component/optical-channel/config/operational-mode
 
-### TRANSCEIVER 11.2 - Test Ethernet Logical Channels 
+### TRANSCEIVER 11.2.2 - Test Ethernet Logical Channels 
 * Ensure terminal-device ethernet-logical-channels  are set through the
   following OC paths
     * /terminal-device/logical-channels/channel/config/admin-state
@@ -68,7 +68,7 @@ Once the ZR_PLUS link is estabished proceed to configure the following entities:
 *   Not that each logical-channel created above must be assigned an integer value that
     is unique across the system.
 
-### TRANSCEIVER 11.3 - Test Coherent Logical Channels 
+### TRANSCEIVER 11.2.3 - Test Coherent Logical Channels 
 * Ensure terminal-device coherent-logical-channels are set through the
   following OC paths
     * /terminal-device/logical-channels/channel/config/admin-state
@@ -123,6 +123,7 @@ Once the ZR_PLUS link is estabished proceed to configure the following entities:
 *   /terminal-device/logical-channels/channel/state/description
 *   /terminal-device/logical-channels/channel/state/index
 *   /terminal-device/logical-channels/channel/state/logical-channel-type
+*   /terminal-device/logical-channels/channel/state/loopback-mode
 *   /terminal-device/logical-channels/channel/state/rate-class
 *   /terminal-device/logical-channels/channel/state/trib-protocol
 *   /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/allocation
@@ -132,8 +133,54 @@ Once the ZR_PLUS link is estabished proceed to configure the following entities:
 *   /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/logical-channel
 *   /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/optical-channel
 
+### Canonical OC
+```json
+{}
+```
+
 ## OpenConfig Path and RPC Coverage
 ```yaml
+paths:
+  /components/component/optical-channel/config/frequency:
+    platform_type: [OPTICAL_CHANNEL, TRANSCEIVER]
+  /components/component/optical-channel/config/line-port:
+    platform_type: [OPTICAL_CHANNEL, TRANSCEIVER]
+  /components/component/optical-channel/config/operational-mode:
+    platform_type: [OPTICAL_CHANNEL, TRANSCEIVER]
+  /components/component/optical-channel/config/target-output-power:
+    platform_type: [OPTICAL_CHANNEL, TRANSCEIVER]
+  /components/component/transceiver/config/enabled:
+    platform_type: [OPTICAL_CHANNEL, TRANSCEIVER]
+  /components/component/transceiver/state/enabled:
+    platform_type: [TRANSCEIVER]
+  /interfaces/interface/config/enabled:
+  /interfaces/interface/state/enabled:
+  /interfaces/interface/state/oper-status:
+  /terminal-device/logical-channels/channel/config/admin-state:
+  /terminal-device/logical-channels/channel/config/description:
+  /terminal-device/logical-channels/channel/config/index:
+  /terminal-device/logical-channels/channel/config/logical-channel-type:
+  /terminal-device/logical-channels/channel/config/rate-class:
+  /terminal-device/logical-channels/channel/config/trib-protocol:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/config/allocation:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/config/assignment-type:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/config/description:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/config/index:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/config/logical-channel:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/config/optical-channel:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/allocation:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/assignment-type:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/description:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/index:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/logical-channel:
+  /terminal-device/logical-channels/channel/logical-channel-assignments/assignment/state/optical-channel:
+  /terminal-device/logical-channels/channel/state/admin-state:
+  /terminal-device/logical-channels/channel/state/description:
+  /terminal-device/logical-channels/channel/state/index:
+  /terminal-device/logical-channels/channel/state/logical-channel-type:
+  /terminal-device/logical-channels/channel/state/loopback-mode:
+  /terminal-device/logical-channels/channel/state/rate-class:
+  /terminal-device/logical-channels/channel/state/trib-protocol:
 rpcs:
   gnmi:
     gNMI.Get:

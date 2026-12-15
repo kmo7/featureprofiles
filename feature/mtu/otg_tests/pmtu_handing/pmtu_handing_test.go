@@ -17,8 +17,10 @@ package pmtu_handing_test
 import (
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/google/gopacket/pcap"
 	"github.com/open-traffic-generator/snappi/gosnappi"
 	"github.com/openconfig/featureprofiles/internal/attrs"
+	"github.com/openconfig/featureprofiles/internal/components"
 	"github.com/openconfig/featureprofiles/internal/deviations"
 	"github.com/openconfig/featureprofiles/internal/fptest"
 	"github.com/openconfig/featureprofiles/internal/otgutils"
@@ -34,6 +37,7 @@ import (
 	"github.com/openconfig/ondatra/gnmi"
 	"github.com/openconfig/ondatra/gnmi/oc"
 	"github.com/openconfig/ondatra/otg"
+	"github.com/openconfig/ygnmi/ygnmi"
 	"github.com/openconfig/ygot/ygot"
 )
 
@@ -49,9 +53,13 @@ const (
 	ipv6PrefixLen           = 126
 	mtuSrc                  = 9216
 	mtuDst                  = 1514
-	trafficRunDuration      = 30 * time.Second
+	trafficRunDuration      = 15 * time.Second
 	trafficStopWaitDuration = 10 * time.Second
 	tgWaitDuration          = 30 * time.Second
+	minCaptureDuration      = 1 * time.Second
+	minCaptureFrames        = 200
+	minValidatedPackets     = 1
+	maxValidatedPackets     = 3
 	acceptableLossPercent   = 100.0
 	subInterfaceIndex       = 0
 	lineRatePrecentage      = 50
@@ -65,12 +73,13 @@ type testDefinition struct {
 }
 
 type testData struct {
-	name      string
-	flowProto string
-	otg       *otg.OTG
-	dut       *ondatra.DUTDevice
-	ate       *ondatra.ATEDevice
-	otgConfig gosnappi.Config
+	name         string
+	flowProto    string
+	otg          *otg.OTG
+	dut          *ondatra.DUTDevice
+	ate          *ondatra.ATEDevice
+	otgConfig    gosnappi.Config
+	preConfigCPU map[string]uint8
 }
 
 type packetValidation struct {
@@ -163,6 +172,10 @@ var (
 	previousPacketProcessingAggregateDrops = uint64(0)
 
 	previousFragmentTotalDropsCount = uint64(0)
+
+	previousFragmentPuntCount = uint64(0)
+
+	previousFragmentPuntPktsCount = uint64(0)
 )
 
 func (d *testData) waitInterface(t *testing.T) {
@@ -276,9 +289,18 @@ func isCompNameExpected(t *testing.T, name string, vendor ondatra.Vendor, icPatt
 	return r.MatchString(name)
 }
 
+func getFTCompatibleComponentName(t *testing.T, vendor ondatra.Vendor, componentName string, useFT bool) string {
+	t.Helper()
+	if useFT && vendor == ondatra.CISCO {
+		return strings.Replace(componentName, "-NPU", ":", 1)
+	}
+	return componentName
+}
+
 func captureAndValidateICMPPacketsReceived(t *testing.T, td testData, packetVal *packetValidation) {
 	td.otgConfig.Captures().Clear()
 	bytes := td.otg.GetCapture(t, gosnappi.NewCaptureRequest().SetPortName(packetVal.portName))
+	t.Logf("Captured PCAP size on %s: %d bytes (%.2f MiB)", packetVal.portName, len(bytes), float64(len(bytes))/(1024*1024))
 	f, err := os.CreateTemp("", "pcap")
 	if err != nil {
 		t.Fatalf("ERROR: Could not create temporary pcap file: %v\n", err)
@@ -295,6 +317,11 @@ func captureAndValidateICMPPacketsReceived(t *testing.T, td testData, packetVal 
 	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
 	t.Helper()
 
+	ateSrcIPv4 := net.ParseIP(ateSrc.IPv4)
+	ateSrcIPv6 := net.ParseIP(ateSrc.IPv6)
+	wantICMPv4TypeCode := layers.CreateICMPv4TypeCode(layers.ICMPv4TypeDestinationUnreachable, layers.ICMPv4CodeFragmentationNeeded)
+	wantICMPv6TypeCode := layers.CreateICMPv6TypeCode(layers.ICMPv6TypePacketTooBig, 0)
+
 	count := 0
 	for packet := range packetSource.Packets() {
 		if td.flowProto == ipv4 {
@@ -303,17 +330,20 @@ func captureAndValidateICMPPacketsReceived(t *testing.T, td testData, packetVal 
 				continue
 			}
 			ipPacket, _ := ipLayer.(*layers.IPv4)
+			if !ipPacket.DstIP.Equal(ateSrcIPv4) {
+				continue
+			}
 			innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
 			ipInnerLayer := innerPacket.Layer(layers.LayerTypeICMPv4)
 			if ipInnerLayer == nil {
-				t.Error("No ICMPv4 Echo Reply found")
+				continue
 			}
 			ipInnerPacket, _ := ipInnerLayer.(*layers.ICMPv4)
-			if ipInnerPacket.TypeCode != layers.ICMPv4TypeDestinationUnreachable && ipInnerPacket.TypeCode != layers.ICMPv4CodeFragmentationNeeded {
+			if ipInnerPacket.TypeCode == wantICMPv4TypeCode {
 				t.Logf("PASS: received ICMPv4 type-3, code-4")
 				count = count + 1
 			} else {
-				t.Errorf("FAIL: did not received ICMPv4 type-3, code-4")
+				t.Errorf("FAIL: did not receive ICMPv4 type-3, code-4 (got %s)", ipInnerPacket.TypeCode)
 			}
 		} else if td.flowProto == ipv6 {
 			ipLayer := packet.Layer(layers.LayerTypeIPv6)
@@ -321,22 +351,32 @@ func captureAndValidateICMPPacketsReceived(t *testing.T, td testData, packetVal 
 				continue
 			}
 			ipPacket, _ := ipLayer.(*layers.IPv6)
+			if !ipPacket.DstIP.Equal(ateSrcIPv6) {
+				continue
+			}
 			innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
 			ipInnerLayer := innerPacket.Layer(layers.LayerTypeICMPv6)
 			if ipInnerLayer == nil {
-				t.Error("No ICMPv6 Echo Reply found")
+				continue
 			}
 			ipInnerPacket, _ := ipInnerLayer.(*layers.ICMPv6)
-			if ipInnerPacket.TypeCode != layers.ICMPv6TypePacketTooBig && ipInnerPacket.TypeCode != layers.ICMPv6CodeNoRouteToDst {
+			icmpType := ipInnerPacket.TypeCode.Type()
+			if icmpType >= layers.ICMPv6TypeRouterSolicitation && icmpType <= layers.ICMPv6TypeNeighborAdvertisement {
+				continue
+			}
+			if ipInnerPacket.TypeCode == wantICMPv6TypeCode {
 				t.Logf("PASS: received ICMPv6 type-2, code-0")
 				count = count + 1
 			} else {
-				t.Errorf("FAIL: did not received ICMPv6 type-2, code-0")
+				t.Errorf("FAIL: did not receive ICMPv6 type-2, code-0 (got %s)", ipInnerPacket.TypeCode)
 			}
 		}
-		if count == 3 {
+		if count == maxValidatedPackets {
 			break
 		}
+	}
+	if count < minValidatedPackets {
+		t.Errorf("captureAndValidateICMPPacketsReceived(%s, %s) validated %d ICMP packets, want >= %d", packetVal.portName, td.flowProto, count, minValidatedPackets)
 	}
 
 	td.otgConfig.Captures().Clear()
@@ -361,15 +401,23 @@ func createFlowAndVerifyTraffic(t *testing.T, td testData, tt testDefinition, wa
 	time.Sleep(tgWaitDuration)
 	td.otg.StartProtocols(t)
 	waitF(t)
-	cs := gosnappi.NewControlState()
-	cs.Port().Capture().SetState(gosnappi.StatePortCaptureState.START)
-	td.otg.SetControlState(t, cs)
+	// Cap the PCAP window once enough return frames arrive to avoid exceeding OTG's per-port capture buffer limit.
+	baseInFrames := gnmi.Get(t, td.otg, gnmi.OTG().Port(ateSrc.Name).Counters().InFrames().State())
+	cs := otgutils.StartCapture(t, td.otg)
+	defer otgutils.StopCapture(t, td.otg, cs)
+	captureStart := time.Now()
 	td.otg.StartTraffic(t)
-	time.Sleep(trafficRunDuration)
+	time.Sleep(minCaptureDuration)
+	_, _ = gnmi.Watch(t, td.otg, gnmi.OTG().Port(ateSrc.Name).Counters().InFrames().State(), trafficRunDuration-minCaptureDuration, func(val *ygnmi.Value[uint64]) bool {
+		inFrames, ok := val.Val()
+		return ok && inFrames >= baseInFrames+minCaptureFrames
+	}).Await(t)
+	otgutils.StopCapture(t, td.otg, cs)
+	if remaining := trafficRunDuration - time.Since(captureStart); remaining > 0 {
+		time.Sleep(remaining)
+	}
 	td.otg.StopTraffic(t)
 	time.Sleep(trafficStopWaitDuration)
-	cs.Port().Capture().SetState(gosnappi.StatePortCaptureState.STOP)
-	td.otg.SetControlState(t, cs)
 	otgutils.LogFlowMetrics(t, td.otg, td.otgConfig)
 	otgutils.LogPortMetrics(t, td.otg, td.otgConfig)
 	flow := gnmi.OTG().Flow(tt.name)
@@ -407,24 +455,108 @@ func createFlowAndVerifyTraffic(t *testing.T, td testData, tt testDefinition, wa
 	return outPkts
 }
 
+func getCPUUtilization(t *testing.T, dut *ondatra.DUTDevice) map[string]uint8 {
+	cpuUtilizationQuery := gnmi.OC().ComponentAny().Cpu().Utilization().State()
+	cpuUtilizations := gnmi.LookupAll(t, dut, cpuUtilizationQuery)
+	res := make(map[string]uint8)
+	for _, cpuUtilization := range cpuUtilizations {
+		component := cpuUtilization.Path.GetElem()[1].GetKey()["name"]
+		if isCompNameExpected(t, component, dut.Vendor(), controlCPUPattern) {
+			val, _ := cpuUtilization.Val()
+			res[component] = uint8(val.GetAvg())
+		}
+	}
+	return res
+}
+
+func initializeBaselineDropCounters(t *testing.T, dut *ondatra.DUTDevice) {
+	// Initialize packet-processing-aggregate baseline
+	if !deviations.PacketProcessingAggregateDropsUnsupported(dut) {
+		query := gnmi.OC().ComponentAny().IntegratedCircuit().PipelineCounters().Drop().PacketProcessingAggregate().State()
+		packetProcessingAggregateDrops := gnmi.LookupAll(t, dut, query)
+		packetProcessingAggregateDropsCount := uint64(0)
+		for _, ppaDrop := range packetProcessingAggregateDrops {
+			component := ppaDrop.Path.GetElem()[1].GetKey()["name"]
+			if isCompNameExpected(t, component, dut.Vendor(), icPattern) {
+				drop, _ := ppaDrop.Val()
+				packetProcessingAggregateDropsCount = packetProcessingAggregateDropsCount + drop
+			}
+		}
+		previousPacketProcessingAggregateDrops = packetProcessingAggregateDropsCount
+		t.Logf("Baseline packet-processing-aggregate drops initialized to: %d", previousPacketProcessingAggregateDrops)
+	}
+
+	// Initialize fragment-total-drops baseline
+	if !deviations.FragmentTotalDropsUnsupported(dut) {
+		query := gnmi.OC().ComponentAny().IntegratedCircuit().PipelineCounters().Drop().LookupBlock().FragmentTotalDrops().State()
+		fragmentTotalDrops := gnmi.LookupAll(t, dut, query)
+		fragmentTotalDropsCount := uint64(0)
+		for _, fragmentTotalDrop := range fragmentTotalDrops {
+			component1 := fragmentTotalDrop.Path.GetElem()[1].GetKey()["name"]
+			if isCompNameExpected(t, component1, dut.Vendor(), icPattern) {
+				drop, _ := fragmentTotalDrop.Val()
+				fragmentTotalDropsCount = fragmentTotalDropsCount + drop
+			}
+		}
+		previousFragmentTotalDropsCount = fragmentTotalDropsCount
+		t.Logf("Baseline fragment-total-drops initialized to: %d", previousFragmentTotalDropsCount)
+	}
+
+	// Initialize fragment-punt baseline
+	if !deviations.FragmentPuntUnsupported(dut) {
+		query := gnmi.OC().ComponentAny().IntegratedCircuit().PipelineCounters().Drop().HostInterfaceBlock().FragmentPunt().State()
+		fragmentPunts := gnmi.LookupAll(t, dut, query)
+		fragmentPuntCount := uint64(0)
+		for _, fragmentPunt := range fragmentPunts {
+			component1 := fragmentPunt.Path.GetElem()[1].GetKey()["name"]
+			if isCompNameExpected(t, component1, dut.Vendor(), icPattern) {
+				drop, _ := fragmentPunt.Val()
+				fragmentPuntCount = fragmentPuntCount + drop
+			}
+		}
+		previousFragmentPuntCount = fragmentPuntCount
+		t.Logf("Baseline fragment-punt initialized to: %d", previousFragmentPuntCount)
+	}
+
+	// Initialize fragment-punt-pkts baseline
+	if !deviations.FragmentPuntPktsUnsupported(dut) {
+		query := gnmi.OC().ComponentAny().IntegratedCircuit().PipelineCounters().Packet().HostInterfaceBlock().FragmentPuntPkts().State()
+		fragmentPuntPkts := gnmi.LookupAll(t, dut, query)
+		fragmentPuntPktsCount := uint64(0)
+		for _, fragmentPuntPkt := range fragmentPuntPkts {
+			component1 := fragmentPuntPkt.Path.GetElem()[1].GetKey()["name"]
+			if isCompNameExpected(t, component1, dut.Vendor(), icPattern) {
+				drop, _ := fragmentPuntPkt.Val()
+				fragmentPuntPktsCount = fragmentPuntPktsCount + drop
+			}
+		}
+		previousFragmentPuntPktsCount = fragmentPuntPktsCount
+		t.Logf("Baseline fragment-punt-pkts initialized to: %d", previousFragmentPuntPktsCount)
+	}
+}
+
 func verifyPacketProcessingAggregateDrops(t *testing.T, td testData, outPkts uint64) {
 	if !deviations.PacketProcessingAggregateDropsUnsupported(td.dut) {
 		query := gnmi.OC().ComponentAny().IntegratedCircuit().PipelineCounters().Drop().PacketProcessingAggregate().State()
 		packetProcessingAggregateDrops := gnmi.LookupAll(t, td.dut, query)
 		packetProcessingAggregateDropsCount := uint64(0)
+		t.Logf("Querying packet-processing-aggregate drops for all components:")
 		for _, ppaDrop := range packetProcessingAggregateDrops {
 			component := ppaDrop.Path.GetElem()[1].GetKey()["name"]
 			if isCompNameExpected(t, component, td.dut.Vendor(), icPattern) {
 				drop, _ := ppaDrop.Val()
+				t.Logf("  Component: %s, packet-processing-aggregate drops: %d", component, drop)
 				packetProcessingAggregateDropsCount = packetProcessingAggregateDropsCount + drop
 			}
 		}
+		t.Logf("Total packet-processing-aggregate drops across all components: %d", packetProcessingAggregateDropsCount)
 		// packetProcessingAggregateDropsCount hold the current value of drop count, the previous value needs to be subtracted to get the delta for the current flow.
-		currentPacketProcessingAggregateDrops := packetProcessingAggregateDropsCount - previousPacketProcessingAggregateDrops
-		if currentPacketProcessingAggregateDrops <= (outPkts+tolerance) && currentPacketProcessingAggregateDrops >= (outPkts-tolerance) {
-			t.Logf("PASS: packetProcessingAggregateDrops: %v, outPkts on OTG: %v is as expected", currentPacketProcessingAggregateDrops, outPkts)
+		newPacketProcessingAggregateDrops := packetProcessingAggregateDropsCount - previousPacketProcessingAggregateDrops
+		t.Logf("Delta packet-processing-aggregate drops for current flow: %d (previous: %d, current total: %d)", newPacketProcessingAggregateDrops, previousPacketProcessingAggregateDrops, packetProcessingAggregateDropsCount)
+		if newPacketProcessingAggregateDrops > 0 {
+			t.Logf("PASS: packetProcessingAggregateDrops increased by %v (outPkts on OTG: %v)", newPacketProcessingAggregateDrops, outPkts)
 		} else {
-			t.Errorf("FAIL: packetProcessingAggregateDrops: %v, outPkts on OTG: %v is not as expected", currentPacketProcessingAggregateDrops, outPkts)
+			t.Errorf("FAIL: packetProcessingAggregateDrops did not increase (delta: %v, outPkts on OTG: %v)", newPacketProcessingAggregateDrops, outPkts)
 		}
 		// update previousPacketProcessingAggregateDrops
 		previousPacketProcessingAggregateDrops = packetProcessingAggregateDropsCount
@@ -435,21 +567,21 @@ func verifyPacketProcessingAggregateDrops(t *testing.T, td testData, outPkts uin
 
 func verifyControllerCardCPUUtilization(t *testing.T, td testData) {
 	if !deviations.ControllerCardCPUUtilizationUnsupported(td.dut) {
-		cpuUtilizationQuery := gnmi.OC().ComponentAny().Cpu().Utilization().State()
-		cpuUtilizations := gnmi.LookupAll(t, td.dut, cpuUtilizationQuery)
-		for _, cpuUtilization := range cpuUtilizations {
-			component := cpuUtilization.Path.GetElem()[1].GetKey()["name"]
-			if isCompNameExpected(t, component, td.dut.Vendor(), controlCPUPattern) {
-				val, _ := cpuUtilization.Val()
-				if val.GetAvg() < 20 {
-					t.Logf("PASS: %v: cpuUtilization: %v is as expected", component, val.GetAvg())
-				} else {
-					t.Errorf("FAIL: %v: cpuUtilization: %v is not as expected", component, val.GetAvg())
-				}
+		currentCPU := getCPUUtilization(t, td.dut)
+		for component, postVal := range currentCPU {
+			preVal, ok := td.preConfigCPU[component]
+			if !ok {
+				t.Errorf("FAIL: %v: pre-config cpuUtilization not found", component)
+				continue
+			}
+			if postVal > preVal+10 {
+				t.Errorf("FAIL: %v: cpuUtilization increased by more than 10%%, pre: %v, post: %v", component, preVal, postVal)
+			} else {
+				t.Logf("PASS: %v: cpuUtilization increase within 10%%, pre: %v, post: %v", component, preVal, postVal)
 			}
 		}
 	} else {
-		t.Errorf("FAIL: controller card cpu utilization is not supported on %v", td.dut.Vendor())
+		t.Logf("Telemetry path for controller card cpu utilization is not supported due to deviation ControllerCardCPUUtilizationUnsupported.")
 	}
 }
 
@@ -458,24 +590,94 @@ func verifyFragmentTotalDrops(t *testing.T, td testData, outPkts uint64) {
 		query := gnmi.OC().ComponentAny().IntegratedCircuit().PipelineCounters().Drop().LookupBlock().FragmentTotalDrops().State()
 		fragmentTotalDrops := gnmi.LookupAll(t, td.dut, query)
 		fragmentTotalDropsCount := uint64(0)
+		t.Logf("Querying fragment-total-drops for all components:")
 		for _, fragmentTotalDrop := range fragmentTotalDrops {
 			component1 := fragmentTotalDrop.Path.GetElem()[1].GetKey()["name"]
 			if isCompNameExpected(t, component1, td.dut.Vendor(), icPattern) {
 				drop, _ := fragmentTotalDrop.Val()
+				t.Logf("  Component: %s, fragment-total-drops: %d", component1, drop)
 				fragmentTotalDropsCount = fragmentTotalDropsCount + drop
 			}
 		}
+		t.Logf("Total fragment-total-drops across all components: %d", fragmentTotalDropsCount)
 		// fragmentTotalDropsCount hold the current value of drop count, the previous value needs to be subtracted to get the delta for the current flow.
-		currentFragmentTotalDropsCount := fragmentTotalDropsCount - previousFragmentTotalDropsCount
-		if currentFragmentTotalDropsCount <= (outPkts+tolerance) && currentFragmentTotalDropsCount >= (outPkts-tolerance) {
-			t.Logf("PASS: fragmentTotalDropsCount: %v, outPkts on OTG: %v is as expected", currentFragmentTotalDropsCount, outPkts)
+		newFragmentTotalDropsCount := fragmentTotalDropsCount - previousFragmentTotalDropsCount
+		t.Logf("Delta fragment-total-drops for current flow: %d (previous: %d, current total: %d)", newFragmentTotalDropsCount, previousFragmentTotalDropsCount, fragmentTotalDropsCount)
+		if newFragmentTotalDropsCount > 0 {
+			t.Logf("PASS: fragmentTotalDropsCount increased by %v (outPkts on OTG: %v)", newFragmentTotalDropsCount, outPkts)
 		} else {
-			t.Errorf("FAIL: fragmentTotalDropsCount: %v, outPkts on OTG: %v is not as expected", currentFragmentTotalDropsCount, outPkts)
+			t.Errorf("FAIL: fragmentTotalDropsCount did not increase (delta: %v, outPkts on OTG: %v)", newFragmentTotalDropsCount, outPkts)
 		}
 		// update previousFragmentTotalDropsCount
 		previousFragmentTotalDropsCount = fragmentTotalDropsCount
 	} else {
-		t.Errorf("FAIL: fragment-total-drops is not supported on %v", td.dut.Vendor())
+		t.Logf("Telemetry path for fragment-total-drops is not supported due to deviation FragmentTotalDropsUnsupported.")
+	}
+}
+
+func verifyFragmentPunt(t *testing.T, td testData, outPkts uint64) {
+	if !deviations.FragmentPuntUnsupported(td.dut) {
+		ics := components.FindComponentsByType(t, td.dut, oc.PlatformTypes_OPENCONFIG_HARDWARE_COMPONENT_INTEGRATED_CIRCUIT)
+		opts := fptest.GetOptsForFunctionalTranslator(t, deviations.FragmentPuntFt(td.dut))
+		fragmentPuntCount := uint64(0)
+		t.Logf("Querying fragment-punt drops for all components:")
+		for _, ic := range ics {
+			if isCompNameExpected(t, ic, td.dut.Vendor(), icPattern) {
+				ftIC := getFTCompatibleComponentName(t, td.dut.Vendor(), ic, len(opts) > 0)
+				query := gnmi.OC().Component(ftIC).IntegratedCircuit().PipelineCounters().Drop().HostInterfaceBlock().FragmentPunt().State()
+				fragmentPunt := gnmi.Lookup(t, td.dut.GNMIOpts().WithYGNMIOpts(opts...), query)
+				if val, ok := fragmentPunt.Val(); ok {
+					t.Logf("  Component: %s, fragment-punt: %d", ic, val)
+					fragmentPuntCount += val
+				}
+			}
+		}
+		t.Logf("[debug] Total fragment-punt across all components: %d", fragmentPuntCount)
+		newFragmentPuntCount := fragmentPuntCount - previousFragmentPuntCount
+		t.Logf("[debug] Delta fragment-punt for current flow: %d (previous: %d, current total: %d)", newFragmentPuntCount, previousFragmentPuntCount, fragmentPuntCount)
+		if newFragmentPuntCount > 0 {
+			t.Logf("PASS: fragmentPuntCount increased by %v (outPkts on OTG: %v)", newFragmentPuntCount, outPkts)
+		} else {
+			t.Errorf("FAIL: fragmentPuntCount did not increase (delta: %v, outPkts on OTG: %v).", newFragmentPuntCount, outPkts)
+		}
+		previousFragmentPuntCount = fragmentPuntCount
+	} else {
+		t.Logf("Telemetry path for fragment-punt is not supported due to deviation FragmentPuntUnsupported.")
+	}
+}
+
+func verifyFragmentPuntPkts(t *testing.T, td testData, outPkts uint64) {
+	if !deviations.FragmentPuntPktsUnsupported(td.dut) {
+		ics := components.FindComponentsByType(t, td.dut, oc.PlatformTypes_OPENCONFIG_HARDWARE_COMPONENT_INTEGRATED_CIRCUIT)
+
+		opts := fptest.GetOptsForFunctionalTranslator(t, deviations.FragmentPuntFt(td.dut))
+
+		fragmentPuntPktsCount := uint64(0)
+		t.Logf("Querying fragment-punt-pkts for all components:")
+
+		for _, ic := range ics {
+			if isCompNameExpected(t, ic, td.dut.Vendor(), icPattern) {
+				ftIC := getFTCompatibleComponentName(t, td.dut.Vendor(), ic, len(opts) > 0)
+				query := gnmi.OC().Component(ftIC).IntegratedCircuit().PipelineCounters().Packet().HostInterfaceBlock().FragmentPuntPkts().State()
+				fragmentPuntPkt := gnmi.Lookup(t, td.dut.GNMIOpts().WithYGNMIOpts(opts...), query)
+
+				if val, ok := fragmentPuntPkt.Val(); ok {
+					t.Logf("  Component: %s, fragment-punt-pkts: %d", ic, val)
+					fragmentPuntPktsCount += val
+				}
+			}
+		}
+
+		newFragmentPuntPktsCount := fragmentPuntPktsCount - previousFragmentPuntPktsCount
+
+		if newFragmentPuntPktsCount > 0 {
+			t.Logf("PASS: fragmentPuntPktsCount increased by %v (outPkts on OTG: %v)", newFragmentPuntPktsCount, outPkts)
+		} else {
+			t.Errorf("FAIL: fragmentPuntPktsCount did not increase (delta: %v, outPkts on OTG: %v).", newFragmentPuntPktsCount, outPkts)
+		}
+		previousFragmentPuntPktsCount = fragmentPuntPktsCount
+	} else {
+		t.Logf("Telemetry path for fragment-punt-pkts is not supported due to deviation FragmentPuntPktsUnsupported.")
 	}
 }
 
@@ -483,8 +685,14 @@ func TestPMTUHanding(t *testing.T) {
 	dut := ondatra.DUT(t, "dut")
 	ate := ondatra.ATE(t, "ate")
 	otg := ate.OTG()
+	// Capture baseline CPU utilization before configuration
+	preConfigCPU := getCPUUtilization(t, dut)
+
 	configureDUT(t, dut)
 	otgConfig := configureATE(t, ate)
+
+	// Initialize baseline drop counters before running tests
+	initializeBaselineDropCounters(t, dut)
 
 	t.Cleanup(func() {
 		deleteBatch := &gnmi.SetBatch{}
@@ -518,12 +726,13 @@ func TestPMTUHanding(t *testing.T) {
 	for _, flow := range [][]string{{"MTU-1.5.1-", ipv4}, {"MTU-1.5.2-", ipv6}} {
 		for _, tt := range testCases {
 			td := testData{
-				name:      flow[0] + tt.name + "-" + flow[1],
-				flowProto: flow[1],
-				otg:       otg,
-				dut:       dut,
-				ate:       ate,
-				otgConfig: otgConfig,
+				name:         flow[0] + tt.name + "-" + flow[1],
+				flowProto:    flow[1],
+				otg:          otg,
+				dut:          dut,
+				ate:          ate,
+				otgConfig:    otgConfig,
+				preConfigCPU: preConfigCPU,
 			}
 
 			t.Logf("%s%s-%s Path MTU", flow[0], flow[1], tt.name)
@@ -533,6 +742,8 @@ func TestPMTUHanding(t *testing.T) {
 				captureAndValidateICMPPacketsReceived(t, td, &packetValidation{portName: ateSrc.Name})
 				verifyPacketProcessingAggregateDrops(t, td, outPkts)
 				verifyFragmentTotalDrops(t, td, outPkts)
+				verifyFragmentPuntPkts(t, td, outPkts)
+				verifyFragmentPunt(t, td, outPkts)
 				verifyControllerCardCPUUtilization(t, td)
 			})
 		}

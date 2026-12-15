@@ -60,10 +60,10 @@ func Test400ZRLogicalChannels(t *testing.T) {
 	tr1 := gnmi.Get(t, dut, gnmi.OC().Interface(p1.Name()).Transceiver().State())
 	tr2 := gnmi.Get(t, dut, gnmi.OC().Interface(p2.Name()).Transceiver().State())
 
-	cfgplugins.ConfigOpticalChannel(t, dut, oc1, frequency, targetOutputPower, operationalMode)
+	cfgplugins.ConfigOpticalChannel(t, dut, oc1, frequency, targetOutputPower, operationalMode, cfgplugins.WithLinePort(dut, oc1))
 	cfgplugins.ConfigOTNChannel(t, dut, oc1, otnIndex1, ethernetIndex1)
 	cfgplugins.ConfigETHChannel(t, dut, p1.Name(), tr1, otnIndex1, ethernetIndex1)
-	cfgplugins.ConfigOpticalChannel(t, dut, oc2, frequency, targetOutputPower, operationalMode)
+	cfgplugins.ConfigOpticalChannel(t, dut, oc2, frequency, targetOutputPower, operationalMode, cfgplugins.WithLinePort(dut, oc2))
 	cfgplugins.ConfigOTNChannel(t, dut, oc2, otnIndex2, ethernetIndex2)
 	cfgplugins.ConfigETHChannel(t, dut, p2.Name(), tr2, otnIndex2, ethernetIndex2)
 
@@ -114,6 +114,11 @@ func validateEthernetChannelTelemetry(t *testing.T, dut *ondatra.DUTDevice, otnC
 			desc: "Trib Protocol",
 			got:  ec.GetTribProtocol().String(),
 			want: oc.TransportTypes_TRIBUTARY_PROTOCOL_TYPE_PROT_400GE.String(),
+		},
+		{
+			desc: "Loopback Mode",
+			got:  ec.GetLoopbackMode().String(),
+			want: oc.TerminalDevice_LoopbackModeType_NONE.String(),
 		},
 	}
 	var assignmentIndexTestcases []testcase
@@ -207,6 +212,11 @@ func validateOTNChannelTelemetry(t *testing.T, dut *ondatra.DUTDevice, otnChIdx 
 			got:  cc.GetLogicalChannelType().String(),
 			want: oc.TransportTypes_LOGICAL_ELEMENT_PROTOCOL_TYPE_PROT_OTN.String(),
 		},
+		{
+			desc: "Loopback Mode",
+			got:  cc.GetLoopbackMode().String(),
+			want: oc.TerminalDevice_LoopbackModeType_NONE.String(),
+		},
 	}
 	var opticalChannelAssignmentIndexTestcases []testcase
 
@@ -267,6 +277,41 @@ func validateOTNChannelTelemetry(t *testing.T, dut *ondatra.DUTDevice, otnChIdx 
 		}
 	}
 	tcs = append(tcs, opticalChannelAssignmentIndexTestcases...)
+
+	if deviations.OTNToETHAssignment(dut) {
+		ethAssignmentIndex := uint32(1)
+		if deviations.OTNChannelAssignmentCiscoNumbering(dut) {
+			ethAssignmentIndex = 2
+		}
+		logicalChannelAssignmentTestcases := []testcase{
+			{
+				desc: "Ethernet Assignment: Index",
+				got:  cc.GetAssignment(ethAssignmentIndex).GetIndex(),
+				want: ethAssignmentIndex,
+			},
+			{
+				desc: "Ethernet Assignment: Logical Channel",
+				got:  cc.GetAssignment(ethAssignmentIndex).GetLogicalChannel(),
+				want: ethChIdx,
+			},
+			{
+				desc: "Ethernet Assignment: Description",
+				got:  cc.GetAssignment(ethAssignmentIndex).GetDescription(),
+				want: "OTN to ETH",
+			},
+			{
+				desc: "Ethernet Assignment: Allocation",
+				got:  cc.GetAssignment(ethAssignmentIndex).GetAllocation(),
+				want: float64(400),
+			},
+			{
+				desc: "Ethernet Assignment: Type",
+				got:  cc.GetAssignment(ethAssignmentIndex).GetAssignmentType().String(),
+				want: oc.Assignment_AssignmentType_LOGICAL_CHANNEL.String(),
+			},
+		}
+		tcs = append(tcs, logicalChannelAssignmentTestcases...)
+	}
 
 	for _, tc := range tcs {
 		t.Run(tc.desc, func(t *testing.T) {

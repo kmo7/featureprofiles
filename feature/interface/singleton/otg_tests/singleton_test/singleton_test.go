@@ -16,11 +16,11 @@ package singleton_test
 
 import (
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/open-traffic-generator/snappi/gosnappi"
 	"github.com/openconfig/featureprofiles/internal/attrs"
 	"github.com/openconfig/featureprofiles/internal/confirm"
@@ -130,9 +130,17 @@ func (tc *testCase) configInterfaceDUT(i *oc.Interface, dp *ondatra.Port, a *att
 	s6.Mtu = ygot.Uint32(uint32(tc.mtu))
 }
 
-func (tc *testCase) configureDUTBreakout(t *testing.T) *oc.Component_Port_BreakoutMode_Group {
+func (tc *testCase) configureDUTBreakout(t *testing.T, dut *ondatra.DUTDevice) *oc.Component_Port_BreakoutMode_Group {
 	t.Helper()
 	d := gnmi.OC()
+	var breakoutGroupIndex uint8
+	// Decide which group index to use based on the device vendor
+	switch dut.Vendor() {
+	case ondatra.NOKIA:
+		breakoutGroupIndex = 1
+	default:
+		breakoutGroupIndex = 0
+	}
 	tc.breakoutPorts = make(map[string][]string)
 
 	for _, dp := range tc.dut.Ports() {
@@ -145,16 +153,19 @@ func (tc *testCase) configureDUTBreakout(t *testing.T) *oc.Component_Port_Breako
 	}
 	var group *oc.Component_Port_BreakoutMode_Group
 	for physical := range tc.breakoutPorts {
-		bmode := &oc.Component_Port_BreakoutMode{}
-		bmp := d.Component(physical).Port().BreakoutMode()
-		group = bmode.GetOrCreateGroup(0)
+		comp := &oc.Component{
+			Name: ygot.String(physical),
+		}
+		bmode := comp.GetOrCreatePort().GetOrCreateBreakoutMode()
+		group = bmode.GetOrCreateGroup(breakoutGroupIndex)
 		// TODO(liulk): use one of the logical port.Speed().
 		group.BreakoutSpeed = oc.IfEthernet_ETHERNET_SPEED_SPEED_100GB
 		group.NumBreakouts = ygot.Uint8(4)
-		gnmi.Replace(t, tc.dut, bmp.Config(), bmode)
+
+		compPath := d.Component(physical)
+		gnmi.Replace(t, tc.dut, compPath.Config(), comp)
 	}
 	return group
-
 }
 
 func (tc *testCase) configureDUT(t *testing.T) {
@@ -241,6 +252,7 @@ func (tc *testCase) verifyInterfaceDUT(
 	atea *attrs.Attributes,
 ) {
 	dip := gnmi.OC().Interface(dp.Name())
+	gnmi.Await(t, tc.dut, dip.OperStatus().State(), time.Minute, opUp)
 	di := gnmi.Get(t, tc.dut, dip.State())
 	fptest.LogQuery(t, dp.String(), dip.State(), di)
 
@@ -258,6 +270,12 @@ func (tc *testCase) verifyInterfaceDUT(
 	diMacAddress := gnmi.Get(t, tc.dut, dip.Ethernet().MacAddress().State())
 	di.GetOrCreateEthernet().MacAddress = &diMacAddress
 
+	if hwMac, present := gnmi.Lookup(t, tc.dut, dip.Ethernet().HwMacAddress().State()).Val(); !present || hwMac == "" {
+		t.Errorf("%s ethernet hw-mac-address got (%q, present=%v), want non-empty MAC address", dp, hwMac, present)
+	} else if _, err := net.ParseMAC(hwMac); err != nil {
+		t.Errorf("%s ethernet hw-mac-address %q is not a valid MAC address: %v", dp, hwMac, err)
+	}
+
 	wantdi.GetOrCreateEthernet().SetMacAddress(strings.ToUpper(wantdi.GetOrCreateEthernet().GetMacAddress()))
 	di.GetOrCreateEthernet().SetMacAddress(strings.ToUpper(di.GetOrCreateEthernet().GetMacAddress()))
 
@@ -272,6 +290,18 @@ func (tc *testCase) verifyInterfaceDUT(
 	}
 
 	disp := dip.Subinterface(0)
+	if !deviations.Subinterface0StateUnsupported(tc.dut) {
+		if !gnmi.Get(t, tc.dut, disp.Enabled().State()) {
+			t.Errorf("%s subinterface 0 enabled got false, want true", dp)
+		}
+	}
+	if !deviations.Subinterface0StateUnsupported(tc.dut) && !deviations.SubinterfacePacketCountersMissing(tc.dut) && !deviations.DefaultSubinterfacePacketCountersMissing(tc.dut) {
+		if inOctets, present := gnmi.Lookup(t, tc.dut, disp.Counters().InOctets().State()).Val(); !present {
+			t.Errorf("%s subinterface 0 in-octets not present", dp)
+		} else {
+			t.Logf("%s subinterface 0 in-octets: %d", dp, inOctets)
+		}
+	}
 
 	if !deviations.IPNeighborMissing(tc.dut) {
 		// IPv4 neighbor discovered by ARP.
@@ -284,6 +314,12 @@ func (tc *testCase) verifyInterfaceDUT(
 		dis6np := disp.Ipv6().Neighbor(atea.IPv6)
 		if got := gnmi.Get(t, tc.dut, dis6np.Origin().State()); got != dynamic {
 			t.Errorf("%s IPv6 neighbor %s origin got %v, want %v", dp, atea.IPv6, got, dynamic)
+		}
+		if got := gnmi.Get(t, tc.dut, dis6np.Ip().State()); !strings.EqualFold(got, atea.IPv6) {
+			t.Errorf("%s IPv6 neighbor %s ip got %v, want %v", dp, atea.IPv6, got, atea.IPv6)
+		}
+		if got := gnmi.Get(t, tc.dut, dis6np.LinkLayerAddress().State()); !strings.EqualFold(got, atea.MAC) {
+			t.Errorf("%s IPv6 neighbor %s link-layer-address got %v, want %v", dp, atea.IPv6, got, atea.MAC)
 		}
 	}
 }
@@ -304,7 +340,7 @@ func (tc *testCase) verifyDUT(t *testing.T, breakoutGroup *oc.Component_Port_Bre
 			}
 			const want = 4
 			got := breakoutGroup.GetNumBreakouts()
-			if !cmp.Equal(got, want) {
+			if got != want {
 				t.Errorf("number of brekaoutports  = %v, want = %v", got, want)
 			}
 		}
@@ -313,6 +349,7 @@ func (tc *testCase) verifyDUT(t *testing.T, breakoutGroup *oc.Component_Port_Bre
 
 func (tc *testCase) verifyInterfaceATE(t *testing.T, ap *ondatra.Port) {
 	aip := gnmi.OTG().Port(ap.ID())
+	gnmi.Await(t, tc.ate.OTG(), aip.Link().State(), time.Minute, otgtelemetry.Port_Link_UP)
 	ai := gnmi.Get(t, tc.ate.OTG(), aip.State())
 	fptest.LogQuery(t, ap.String(), aip.State(), ai)
 
@@ -414,7 +451,7 @@ func (tc *testCase) testFlow(t *testing.T, packetSize uint16, configIPHeader otg
 	waitOTGARPEntry(t)
 
 	tc.ate.OTG().StartTraffic(t)
-	time.Sleep(15 * time.Second)
+	time.Sleep(30 * time.Second)
 	tc.ate.OTG().StopTraffic(t)
 	tc.ate.OTG().StopProtocols(t)
 
@@ -482,8 +519,8 @@ func (tc *testCase) testFlow(t *testing.T, packetSize uint16, configIPHeader otg
 
 	if ateOutPkts == 0 {
 		t.Error("Flow did not send any packet")
-	} else if avg := octets / ateOutPkts; avg > uint64(tc.mtu) {
-		t.Errorf("Flow source packet size average got %d, want <= %d (MTU)", avg, tc.mtu)
+	} else if avg := octets / ateOutPkts; avg > uint64(packetSize) {
+		t.Errorf("Flow source packet size average got %d, want <= %d (MTU)", avg, packetSize)
 	}
 	if p1InDiff.unicast < ateOutPkts {
 		if largeMTU && p1InDiff.drop < ateOutPkts {
@@ -510,7 +547,7 @@ func (tc *testCase) testFlow(t *testing.T, packetSize uint16, configIPHeader otg
 func (tc *testCase) testMTU(t *testing.T) {
 	tc.configureDUT(t)
 	tc.configureATE(t)
-	breakoutGroup := tc.configureDUTBreakout(t)
+	breakoutGroup := tc.configureDUTBreakout(t, tc.dut)
 
 	t.Run("VerifyDUT", func(t *testing.T) { tc.verifyDUT(t, breakoutGroup) })
 	t.Run("VerifyATE", func(t *testing.T) { tc.verifyATE(t) })

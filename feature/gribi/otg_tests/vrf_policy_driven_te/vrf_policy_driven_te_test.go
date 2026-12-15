@@ -28,16 +28,18 @@ import (
 	"github.com/google/gopacket/pcap"
 	"github.com/open-traffic-generator/snappi/gosnappi"
 	"github.com/openconfig/featureprofiles/internal/attrs"
+	"github.com/openconfig/featureprofiles/internal/cfgplugins"
 	"github.com/openconfig/featureprofiles/internal/deviations"
 	"github.com/openconfig/featureprofiles/internal/fptest"
 	"github.com/openconfig/featureprofiles/internal/gribi"
+	"github.com/openconfig/featureprofiles/internal/helpers"
+	"github.com/openconfig/featureprofiles/internal/otgutils"
 	"github.com/openconfig/gribigo/chk"
 	"github.com/openconfig/gribigo/constants"
 	"github.com/openconfig/gribigo/fluent"
 	"github.com/openconfig/ondatra"
 	"github.com/openconfig/ondatra/gnmi"
 	"github.com/openconfig/ondatra/gnmi/oc"
-	"github.com/openconfig/ondatra/netutil"
 	"github.com/openconfig/ondatra/otg"
 	"github.com/openconfig/ygnmi/ygnmi"
 	"github.com/openconfig/ygot/ygot"
@@ -104,7 +106,6 @@ const (
 	niEncapTeVrfB            = "ENCAP_TE_VRF_B"
 	niTeVrf111               = "TE_VRF_111"
 	niTeVrf222               = "TE_VRF_222"
-	niDefault                = "DEFAULT"
 	tolerancePct             = 2
 	flowNegTest              = "flowNegTest"
 	ipv4InnerDst             = "138.0.11.8"
@@ -419,13 +420,13 @@ func configureVrfSelectionPolicyW(t *testing.T, dut *ondatra.DUTDevice) {
 		decapNi: niDecapTeVrf, postDecapNi: niEncapTeVrfB, decapFallbackNi: niTeVrf111}
 
 	pfRule9 := &policyFwRule{SeqId: 9, protocol: 4, sourceAddr: ipv4OuterSrc222WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf222}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf222}
 	pfRule10 := &policyFwRule{SeqId: 10, protocol: 41, sourceAddr: ipv4OuterSrc222WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf222}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf222}
 	pfRule11 := &policyFwRule{SeqId: 11, protocol: 4, sourceAddr: ipv4OuterSrc111WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf111}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf111}
 	pfRule12 := &policyFwRule{SeqId: 12, protocol: 41, sourceAddr: ipv4OuterSrc111WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf111}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf111}
 
 	pfRuleList := []*policyFwRule{pfRule1, pfRule2, pfRule3, pfRule4, pfRule5, pfRule6,
 		pfRule7, pfRule8, pfRule9, pfRule10, pfRule11, pfRule12}
@@ -452,20 +453,20 @@ func configureVrfSelectionPolicyW(t *testing.T, dut *ondatra.DUTDevice) {
 		pfR13 := niPf.GetOrCreateRule(seqIDOffset(dut, 13))
 		pfR13.GetOrCreateL2().SetEthertype(oc.PacketMatchTypes_ETHERTYPE_ETHERTYPE_IPV4)
 		pfRAction := pfR13.GetOrCreateAction()
-		pfRAction.NetworkInstance = ygot.String(niDefault)
+		pfRAction.NetworkInstance = ygot.String(deviations.DefaultNetworkInstance(dut))
 		pfR14 := niPf.GetOrCreateRule(seqIDOffset(dut, 14))
 		pfR14.GetOrCreateL2().SetEthertype(oc.PacketMatchTypes_ETHERTYPE_ETHERTYPE_IPV6)
 		pfRAction = pfR14.GetOrCreateAction()
-		pfRAction.NetworkInstance = ygot.String(niDefault)
+		pfRAction.NetworkInstance = ygot.String(deviations.DefaultNetworkInstance(dut))
 	} else {
 		pfR := niPf.GetOrCreateRule(13)
 		pfRAction := pfR.GetOrCreateAction()
-		pfRAction.NetworkInstance = ygot.String(niDefault)
+		pfRAction.NetworkInstance = ygot.String(deviations.DefaultNetworkInstance(dut))
 	}
 
 	p1 := dut.Port(t, "port1")
 	interfaceID := p1.Name()
-	if deviations.InterfaceRefInterfaceIDFormat(dut) {
+	if deviations.InterfaceRefInterfaceIDFormat(dut) || deviations.InterfaceIDFormatRequiredForPolicyForwarding(dut) {
 		interfaceID = interfaceID + ".0"
 	}
 
@@ -503,21 +504,21 @@ func configureVrfSelectionPolicyC(t *testing.T, dut *ondatra.DUTDevice) {
 		decapNi: niDecapTeVrf, postDecapNi: niEncapTeVrfB, decapFallbackNi: niTeVrf111}
 
 	pfRule9 := &policyFwRule{SeqId: 9, family: "ipv4", protocol: 4, sourceAddr: ipv4OuterSrc222WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf222}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf222}
 	pfRule10 := &policyFwRule{SeqId: 10, family: "ipv4", protocol: 41, sourceAddr: ipv4OuterSrc222WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf222}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf222}
 	pfRule11 := &policyFwRule{SeqId: 11, family: "ipv4", protocol: 4, sourceAddr: ipv4OuterSrc111WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf111}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf111}
 	pfRule12 := &policyFwRule{SeqId: 12, family: "ipv4", protocol: 41, sourceAddr: ipv4OuterSrc111WithMask,
-		decapNi: niDecapTeVrf, postDecapNi: niDefault, decapFallbackNi: niTeVrf111}
+		decapNi: niDecapTeVrf, postDecapNi: deviations.DefaultNetworkInstance(dut), decapFallbackNi: niTeVrf111}
 
 	pfRule13 := &policyFwRule{SeqId: 13, family: "ipv4", dscpSet: []uint8{dscpEncapA1, dscpEncapA2},
 		ni: niEncapTeVrfA}
 	pfRule14 := &policyFwRule{SeqId: 14, family: "ipv6", dscpSet: []uint8{dscpEncapA1, dscpEncapA2},
 		ni: niEncapTeVrfA}
-	pfRule15 := &policyFwRule{SeqId: 15, family: "ipv4", dscpSet: []uint8{dscpEncapA1, dscpEncapA2},
+	pfRule15 := &policyFwRule{SeqId: 15, family: "ipv4", dscpSet: []uint8{dscpEncapB1, dscpEncapB2},
 		ni: niEncapTeVrfB}
-	pfRule16 := &policyFwRule{SeqId: 16, family: "ipv6", dscpSet: []uint8{dscpEncapA1, dscpEncapA2},
+	pfRule16 := &policyFwRule{SeqId: 16, family: "ipv6", dscpSet: []uint8{dscpEncapB1, dscpEncapB2},
 		ni: niEncapTeVrfB}
 
 	pfRuleList := []*policyFwRule{pfRule1, pfRule2, pfRule3, pfRule4, pfRule5, pfRule6,
@@ -569,20 +570,20 @@ func configureVrfSelectionPolicyC(t *testing.T, dut *ondatra.DUTDevice) {
 		pfR17 := niPf.GetOrCreateRule(seqIDOffset(dut, 17))
 		pfR17.GetOrCreateL2().SetEthertype(oc.PacketMatchTypes_ETHERTYPE_ETHERTYPE_IPV4)
 		pfRAction := pfR17.GetOrCreateAction()
-		pfRAction.NetworkInstance = ygot.String(niDefault)
+		pfRAction.NetworkInstance = ygot.String(deviations.DefaultNetworkInstance(dut))
 		pfR18 := niPf.GetOrCreateRule(seqIDOffset(dut, 18))
 		pfR18.GetOrCreateL2().SetEthertype(oc.PacketMatchTypes_ETHERTYPE_ETHERTYPE_IPV6)
 		pfRAction = pfR18.GetOrCreateAction()
-		pfRAction.NetworkInstance = ygot.String(niDefault)
+		pfRAction.NetworkInstance = ygot.String(deviations.DefaultNetworkInstance(dut))
 	} else {
 		pfR := niPf.GetOrCreateRule(17)
 		pfRAction := pfR.GetOrCreateAction()
-		pfRAction.NetworkInstance = ygot.String(niDefault)
+		pfRAction.NetworkInstance = ygot.String(deviations.DefaultNetworkInstance(dut))
 	}
 
 	p1 := dut.Port(t, "port1")
 	interfaceID := p1.Name()
-	if deviations.InterfaceRefInterfaceIDFormat(dut) {
+	if deviations.InterfaceRefInterfaceIDFormat(dut) || deviations.InterfaceIDFormatRequiredForPolicyForwarding(dut) {
 		interfaceID = interfaceID + ".0"
 	}
 	intf := niP.GetOrCreateInterface(interfaceID)
@@ -682,6 +683,10 @@ func configNonDefaultNetworkInstance(t *testing.T, dut *ondatra.DUTDevice) {
 // configureDUT configures port1-8 on the DUT.
 func configureDUT(t *testing.T, dut *ondatra.DUTDevice) {
 	t.Helper()
+	if deviations.VendorPreConfigRequired(dut) {
+		cfgplugins.ConfigureDecapVrfSelection(t, dut)
+	}
+
 	d := gnmi.OC()
 
 	p1 := dut.Port(t, "port1")
@@ -702,31 +707,15 @@ func configureDUT(t *testing.T, dut *ondatra.DUTDevice) {
 	}
 
 	// Configure loopback interface.
-	loopbackIntfName = netutil.LoopbackInterface(t, dut, 0)
-	lo0 := gnmi.OC().Interface(loopbackIntfName).Subinterface(0)
-	ipv4Addrs := gnmi.LookupAll(t, dut, lo0.Ipv4().AddressAny().State())
-	ipv6Addrs := gnmi.LookupAll(t, dut, lo0.Ipv6().AddressAny().State())
-	if len(ipv4Addrs) == 0 && len(ipv6Addrs) == 0 {
-		loop1 := dutlo0Attrs.NewOCInterface(loopbackIntfName, dut)
-		loop1.Type = oc.IETFInterfaces_InterfaceType_softwareLoopback
-		gnmi.Update(t, dut, d.Interface(loopbackIntfName).Config(), loop1)
-	} else {
-		v4, ok := ipv4Addrs[0].Val()
-		if ok {
-			dutlo0Attrs.IPv4 = v4.GetIp()
-		}
-		v6, ok := ipv6Addrs[0].Val()
-		if ok {
-			dutlo0Attrs.IPv6 = v6.GetIp()
-		}
-		t.Logf("Got DUT IPv4 loopback address: %v", dutlo0Attrs.IPv4)
-		t.Logf("Got DUT IPv6 loopback address: %v", dutlo0Attrs.IPv6)
-	}
+	loopbackIntfName = helpers.GetOrCreateLoopback(t, dut, 0, 0, &dutlo0Attrs)
 
 	for _, p := range portList {
 		if deviations.ExplicitInterfaceInDefaultVRF(dut) {
 			fptest.AssignToNetworkInstance(t, dut, p.Name(), deviations.DefaultNetworkInstance(dut), 0)
 		}
+	}
+	if deviations.ExplicitInterfaceInDefaultVRF(dut) {
+		fptest.AssignToNetworkInstance(t, dut, loopbackIntfName, deviations.DefaultNetworkInstance(dut), 0)
 	}
 	for _, pName := range portNameList {
 		if deviations.ExplicitPortSpeed(dut) {
@@ -752,6 +741,7 @@ func configureISIS(t *testing.T, dut *ondatra.DUTDevice, intfList []string, dutA
 	globalISIS.LevelCapability = oc.Isis_LevelType_LEVEL_2
 	globalISIS.Net = []string{fmt.Sprintf("%v.%v.00", dutAreaAddress, dutSysID)}
 	globalISIS.GetOrCreateAf(oc.IsisTypes_AFI_TYPE_IPV4, oc.IsisTypes_SAFI_TYPE_UNICAST).Enabled = ygot.Bool(true)
+	globalISIS.GetOrCreateAf(oc.IsisTypes_AFI_TYPE_IPV6, oc.IsisTypes_SAFI_TYPE_UNICAST).Enabled = ygot.Bool(true)
 	if deviations.ISISSingleTopologyRequired(dut) {
 		afv6 := globalISIS.GetOrCreateAf(oc.IsisTypes_AFI_TYPE_IPV6, oc.IsisTypes_SAFI_TYPE_UNICAST)
 		afv6.GetOrCreateMultiTopology().SetAfiName(oc.IsisTypes_AFI_TYPE_IPV4)
@@ -766,6 +756,9 @@ func configureISIS(t *testing.T, dut *ondatra.DUTDevice, intfList []string, dutA
 		isisLevel2.Enabled = ygot.Bool(true)
 	}
 	for _, intfName := range intfList {
+		if deviations.ExplicitInterfaceInDefaultVRF(dut) || deviations.InterfaceRefInterfaceIDFormat(dut) {
+			intfName = intfName + ".0"
+		}
 		isisIntf := isis.GetOrCreateInterface(intfName)
 		isisIntf.Enabled = ygot.Bool(true)
 		isisIntf.CircuitType = oc.Isis_CircuitType_POINT_TO_POINT
@@ -824,8 +817,7 @@ func bgpCreateNbr(localAs uint32, dut *ondatra.DUTDevice) *oc.NetworkInstance_Pr
 func verifyISISTelemetry(t *testing.T, dut *ondatra.DUTDevice, dutIntf string) {
 	t.Helper()
 	statePath := gnmi.OC().NetworkInstance(deviations.DefaultNetworkInstance(dut)).Protocol(oc.PolicyTypes_INSTALL_PROTOCOL_TYPE_ISIS, isisInstance).Isis()
-
-	if deviations.ExplicitInterfaceInDefaultVRF(dut) {
+	if deviations.ExplicitInterfaceInDefaultVRF(dut) || deviations.InterfaceRefInterfaceIDFormat(dut) {
 		dutIntf = dutIntf + ".0"
 	}
 	nbrPath := statePath.Interface(dutIntf)
@@ -855,6 +847,7 @@ func createFlow(flowValues *flowArgs) gosnappi.Flow {
 	outerIpHdr := flow.Packet().Add().Ipv4()
 	outerIpHdr.Src().SetValue(flowValues.outHdrSrcIP)
 	outerIpHdr.Dst().SetValue(flowValues.outHdrDstIP)
+	outerIpHdr.TimeToLive().SetValue(uint32(correspondingTTL))
 	outerIpHdr.Priority().Raw().SetValue(outerTrafficClass)
 	if flowValues.udp {
 		UDPHeader := flow.Packet().Add().Udp()
@@ -1071,6 +1064,12 @@ func configGribiBaselineAFT(ctx context.Context, t *testing.T, dut *ondatra.DUTD
 		)
 	}
 
+	nh1001 := fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).WithIndex(1001).WithDecapsulateHeader(fluent.IPinIP)
+	// TODO Arista to introduce deviation https://issuetracker.google.com/529182953
+	if dut.Vendor() == ondatra.ARISTA {
+		nh1001.WithNextHopNetworkInstance(deviations.DefaultNetworkInstance(dut))
+	}
+
 	// Programming AFT entries for backup NHG
 	args.client.Modify().AddEntry(t,
 		fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
@@ -1080,11 +1079,8 @@ func configGribiBaselineAFT(ctx context.Context, t *testing.T, dut *ondatra.DUTD
 		fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
 			WithID(1000).AddNextHop(1000, 1),
 
-		fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
-			WithIndex(1001).WithDecapsulateHeader(fluent.IPinIP).
-			WithNextHopNetworkInstance(deviations.DefaultNetworkInstance(dut)),
-		fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
-			WithID(1001).AddNextHop(1001, 1),
+		nh1001,
+		fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).WithID(1001).AddNextHop(1001, 1),
 
 		fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
 			WithIndex(1002).WithDecapsulateHeader(fluent.IPinIP).WithEncapsulateHeader(fluent.IPinIP).
@@ -1131,22 +1127,34 @@ func configGribiBaselineAFT(ctx context.Context, t *testing.T, dut *ondatra.DUTD
 		)
 	}
 
+	nhg1 := fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
+		WithID(1).AddNextHop(1, 1).AddNextHop(2, 3)
+	// TODO Arista to introduce deviation https://issuetracker.google.com/529182953
+	if dut.Vendor() != ondatra.ARISTA {
+		nhg1.WithBackupNHG(1000)
+	}
+
+	nhg3 := fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
+		WithID(3).AddNextHop(4, 1)
+	// TODO Arista to introduce deviation https://issuetracker.google.com/529182953
+	if dut.Vendor() != ondatra.ARISTA {
+		nhg3.WithBackupNHG(1002)
+	}
+
 	// Programming AFT entries for prefixes in TE_VRF_111
 	args.client.Modify().AddEntry(t,
 		fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
 			WithIndex(1).WithIPAddress(gribiIPv4EntryDefVRF1),
 		fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
 			WithIndex(2).WithIPAddress(gribiIPv4EntryDefVRF2),
-		fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
-			WithID(1).AddNextHop(1, 1).AddNextHop(2, 3).WithBackupNHG(1000),
+		nhg1,
 		fluent.IPv4Entry().WithNetworkInstance(niTeVrf111).
 			WithPrefix(gribiIPv4EntryVRF1111+"/"+maskLen32).WithNextHopGroup(1).
 			WithNextHopGroupNetworkInstance(deviations.DefaultNetworkInstance(dut)),
 
 		fluent.NextHopEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
 			WithIndex(4).WithIPAddress(gribiIPv4EntryDefVRF4),
-		fluent.NextHopGroupEntry().WithNetworkInstance(deviations.DefaultNetworkInstance(dut)).
-			WithID(3).AddNextHop(4, 1).WithBackupNHG(1002),
+		nhg3,
 		fluent.IPv4Entry().WithNetworkInstance(niTeVrf111).
 			WithPrefix(gribiIPv4EntryVRF1112+"/"+maskLen32).WithNextHopGroup(3).
 			WithNextHopGroupNetworkInstance(deviations.DefaultNetworkInstance(dut)),
@@ -1326,11 +1334,8 @@ func configureGribiRoute(ctx context.Context, t *testing.T, dut *ondatra.DUTDevi
 	// header and specifies the DEFAULT network instance.This IPv4Entry should be installed
 	// into the DECAP_TE_VRF.
 
-	args.client.Modify().AddEntry(t,
-		fluent.IPv4Entry().WithNetworkInstance(niDecapTeVrf).
-			WithPrefix(prefWithMask).WithNextHopGroup(1001).
-			WithNextHopGroupNetworkInstance(deviations.DefaultNetworkInstance(dut)),
-	)
+	args.client.Modify().AddEntry(t, fluent.IPv4Entry().WithNetworkInstance(niDecapTeVrf).WithPrefix(prefWithMask).WithNextHopGroup(1001).WithNextHopGroupNetworkInstance(deviations.DefaultNetworkInstance(dut)))
+
 	if err := awaitTimeout(args.ctx, t, args.client, time.Minute); err != nil {
 		t.Logf("Could not program entries via client, got err, check error codes: %v", err)
 	}
@@ -1553,23 +1558,20 @@ func sendTraffic(t *testing.T, args *testArgs, capturePortList []string, flowLis
 	args.otg.StartProtocols(t)
 	time.Sleep(60 * time.Second)
 
-	cs := gosnappi.NewControlState()
-	cs.Port().Capture().SetState(gosnappi.StatePortCaptureState.START)
-	args.otg.SetControlState(t, cs)
+	cs := otgutils.StartCapture(t, args.otg)
+	defer otgutils.StopCapture(t, args.otg, cs)
 
 	t.Logf("Starting traffic")
 	args.otg.StartTraffic(t)
 	time.Sleep(15 * time.Second)
 	t.Logf("Stop traffic")
 	args.otg.StopTraffic(t)
-
-	cs.Port().Capture().SetState(gosnappi.StatePortCaptureState.STOP)
-	args.otg.SetControlState(t, cs)
 }
 
 func verifyTraffic(t *testing.T, args *testArgs, flowList []string, wantLoss bool) {
 	t.Helper()
 	for _, flowName := range flowList {
+		waitForFlowMetricsReady(t, args.otg, flowName, 2*time.Minute)
 		t.Logf("Verifying flow metrics for the flow %s\n", flowName)
 		recvMetric := gnmi.Get(t, args.otg, gnmi.OTG().Flow(flowName).State())
 		txPackets := recvMetric.GetCounters().GetOutPkts()
@@ -1598,10 +1600,55 @@ func verifyTraffic(t *testing.T, args *testArgs, flowList []string, wantLoss boo
 	}
 }
 
+// waitForFlowMetricsReady waits until a flow's TX/RX counters stop changing, or fails after timeout.
+func waitForFlowMetricsReady(t *testing.T, otgDev *otg.OTG, flowName string, timeout time.Duration) {
+	const pollInterval = time.Second
+	const stableReads = 2
+
+	type counters struct {
+		tx uint64
+		rx uint64
+	}
+
+	deadline := time.Now().Add(timeout)
+	var (
+		prev      counters
+		havePrev  bool
+		stableCnt int
+		last      counters
+	)
+
+	for time.Now().Before(deadline) {
+		flowMetric := gnmi.Get(t, otgDev, gnmi.OTG().Flow(flowName).State())
+		cur := counters{
+			tx: flowMetric.GetCounters().GetOutPkts(),
+			rx: flowMetric.GetCounters().GetInPkts(),
+		}
+		last = cur
+
+		if havePrev && cur == prev {
+			stableCnt++
+			if stableCnt >= stableReads {
+				t.Logf("Flow %q metrics stabilized: tx=%d rx=%d", flowName, cur.tx, cur.rx)
+				return
+			}
+		} else {
+			stableCnt = 0
+		}
+
+		prev = cur
+		havePrev = true
+		time.Sleep(pollInterval)
+	}
+
+	t.Fatalf("Flow %q metrics did not stabilize within %s (last tx=%d rx=%d)", flowName, timeout, last.tx, last.rx)
+}
+
 type packetValidation struct {
 	portName        string
 	outDstIP        []string
 	inHdrIP         string
+	inHdrIPv6       string
 	inHdrDscp       uint32
 	inHdrEcn        uint32
 	validateDecap   bool
@@ -1627,10 +1674,10 @@ func captureAndValidatePackets(t *testing.T, args *testArgs, packetVal *packetVa
 	}
 	f.Close()
 	if packetVal.validateTTL {
-		validateTrafficTTL(t, f)
+		validateTrafficTTL(t, f, packetVal.inHdrIP)
 	}
 	if packetVal.validateDecap {
-		validateTrafficDecap(t, f, packetVal.inHdrDscp, packetVal.inHdrEcn)
+		validateTrafficDecap(t, f, packetVal.inHdrIP, packetVal.inHdrIPv6, packetVal.inHdrDscp, packetVal.inHdrEcn)
 	}
 	if packetVal.validateNoDecap {
 		validateTrafficNonDecap(t, f, packetVal.outDstIP[0], packetVal.inHdrIP)
@@ -1643,7 +1690,7 @@ func captureAndValidatePackets(t *testing.T, args *testArgs, packetVal *packetVa
 	time.Sleep(30 * time.Second)
 }
 
-func validateTrafficTTL(t *testing.T, captureFile *os.File) {
+func validateTrafficTTL(t *testing.T, captureFile *os.File, expectedInHdrIP string) {
 	t.Helper()
 	pcapFileHandle, err := pcap.OpenOffline(captureFile.Name())
 	if err != nil {
@@ -1653,22 +1700,50 @@ func validateTrafficTTL(t *testing.T, captureFile *os.File) {
 	var packetCheckCount uint32 = 0
 	packetSource := gopacket.NewPacketSource(pcapFileHandle, pcapFileHandle.LinkType())
 	for packet := range packetSource.Packets() {
+		if packet.Layer(layers.LayerTypeUDP) == nil {
+			continue
+		}
 		ipLayer := packet.Layer(layers.LayerTypeIPv4)
-		if ipLayer != nil && packetCheckCount <= 3 {
-			packetCheckCount++
-			ipPacket, _ := ipLayer.(*layers.IPv4)
-			if ipPacket.TTL != correspondingTTL-1 {
-				t.Errorf("validateTrafficTTL: after decap TTL value is not as expected: %d", ipPacket.TTL)
+		if ipLayer == nil {
+			continue
+		}
+		ipPacket, ok := ipLayer.(*layers.IPv4)
+		if !ok || ipPacket == nil {
+			continue
+		}
+		innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
+		ipInnerLayer := innerPacket.Layer(layers.LayerTypeIPv4)
+		ipv6InnerLayer := innerPacket.Layer(layers.LayerTypeIPv6)
+
+		var dstIP string
+		if ipInnerLayer != nil {
+			if ipInner, ok := ipInnerLayer.(*layers.IPv4); ok && ipInner != nil {
+				dstIP = ipInner.DstIP.String()
 			}
-			innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
-			ipInnerLayer := innerPacket.Layer(layers.LayerTypeIPv4)
-			ipv6InnerLayer := innerPacket.Layer(layers.LayerTypeIPv6)
-			if ipInnerLayer != nil {
-				t.Errorf("validateTrafficTTL: packets are not decapped, inner IP header is not removed")
+		} else if ipv6InnerLayer != nil {
+			if ipv6Inner, ok := ipv6InnerLayer.(*layers.IPv6); ok && ipv6Inner != nil {
+				dstIP = ipv6Inner.DstIP.String()
 			}
-			if ipv6InnerLayer != nil {
-				t.Errorf("validateTrafficTTL: packets are not decapped, inner IPv6 header is not removed")
-			}
+		} else {
+			dstIP = ipPacket.DstIP.String()
+		}
+
+		if dstIP != expectedInHdrIP {
+			continue
+		}
+
+		packetCheckCount++
+		if ipPacket.TTL != (correspondingTTL - 1) {
+			t.Errorf("Decap TTL doesnt match; got:%d, want:%d", ipPacket.TTL, (correspondingTTL - 1))
+		}
+		if ipInnerLayer != nil {
+			t.Errorf("validateTrafficTTL: packets are not decapped, inner IP header is not removed")
+		}
+		if ipv6InnerLayer != nil {
+			t.Errorf("validateTrafficTTL: packets are not decapped, inner IPv6 header is not removed")
+		}
+		if packetCheckCount >= 5 {
+			break
 		}
 	}
 	if packetCheckCount == 0 {
@@ -1692,11 +1767,11 @@ func isDecapped(t *testing.T, packet gopacket.Packet) bool {
 	return (numberOfIPLayers == 1)
 }
 
-func validateTrafficDecap(t *testing.T, captureFile *os.File, expectedInHdrDscp uint32, expectedInHdrEcn uint32) {
+func validateTrafficDecap(t *testing.T, captureFile *os.File, expectedInHdrIP string, expectedInHdrIPv6 string, expectedInHdrDscp uint32, expectedInHdrEcn uint32) {
 	t.Helper()
 	pcapFileHandle, err := pcap.OpenOffline(captureFile.Name())
 	if err != nil {
-		log.Fatal(err)
+		t.Fatalf("validateTrafficDecap: failed to open pcap file: %v\n", err)
 	}
 	defer pcapFileHandle.Close()
 	testStats := struct {
@@ -1721,10 +1796,13 @@ func validateTrafficDecap(t *testing.T, captureFile *os.File, expectedInHdrDscp 
 		if packet.Layer(layers.LayerTypeUDP) == nil {
 			continue
 		}
-		testStats.packetCheckCount++
 		if ipLayer != nil {
-			testStats.IPv4CapturedPackets++
 			ipPacket, _ := ipLayer.(*layers.IPv4)
+			if ipPacket.DstIP.String() != expectedInHdrIP {
+				continue
+			}
+			testStats.packetCheckCount++
+			testStats.IPv4CapturedPackets++
 			if !isDecapped(t, packet) {
 				innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
 				ipInnerLayer := innerPacket.Layer(layers.LayerTypeIPv4)
@@ -1749,9 +1827,13 @@ func validateTrafficDecap(t *testing.T, captureFile *os.File, expectedInHdrDscp 
 				t.Errorf("validateTrafficDecap: ecn value mismatch, got %d, want %d", actualEcn, expectedInHdrEcn)
 			}
 		} else {
-			testStats.IPv6CapturedPackets++
 			ipv6Packet, _ := ipv6Layer.(*layers.IPv6)
-			if actualDscp := uint32(ipv6Packet.TrafficClass); actualDscp != expectedInHdrDscp {
+			if ipv6Packet.DstIP.String() != expectedInHdrIPv6 {
+				continue
+			}
+			testStats.packetCheckCount++
+			testStats.IPv6CapturedPackets++
+			if actualDscp := uint32(ipv6Packet.TrafficClass >> 2); actualDscp != expectedInHdrDscp {
 				testStats.IPv6DscpMismatchPackets++
 				t.Errorf("validateTrafficDecap: dscp value mismatch, got %d, want %d", actualDscp, expectedInHdrDscp)
 			}
@@ -1795,7 +1877,7 @@ func validateTrafficNonDecap(t *testing.T, captureFile *os.File, outDstIP, inHdr
 	t.Log("Validate traffic non decap routes")
 	pcapFileHandle, err := pcap.OpenOffline(captureFile.Name())
 	if err != nil {
-		log.Fatal(err)
+		t.Fatalf("validateTrafficNonDecap: failed to open pcap file: %v\n", err)
 	}
 	defer pcapFileHandle.Close()
 	var packetCheckCount uint32 = 0
@@ -1805,23 +1887,22 @@ func validateTrafficNonDecap(t *testing.T, captureFile *os.File, outDstIP, inHdr
 		if ipLayer == nil {
 			continue
 		}
-		if packetCheckCount >= 5 {
-			break
-		}
-		packetCheckCount++
 		ipPacket, _ := ipLayer.(*layers.IPv4)
 		innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
 		ipInnerLayer := innerPacket.Layer(layers.LayerTypeIPv4)
 		if ipInnerLayer != nil {
+			ipInnerPacket, _ := ipInnerLayer.(*layers.IPv4)
+			if ipInnerPacket.DstIP.String() != inHdrIP {
+				continue
+			}
+			packetCheckCount++
 			if ipPacket.DstIP.String() != outDstIP {
 				t.Errorf("Negatice test for Decap failed. Traffic sent to route which does not match the decap route are decaped")
 			}
-			ipInnerPacket, _ := ipInnerLayer.(*layers.IPv4)
-			if ipInnerPacket.DstIP.String() != inHdrIP {
-				t.Errorf("Negatice test for Decap failed. Traffic sent to route which does not match the decap route are decaped")
-			}
 			t.Logf("Traffic for non decap routes passed")
-			break
+			if packetCheckCount >= 5 {
+				break
+			}
 		}
 	}
 	if packetCheckCount == 0 {
@@ -1834,7 +1915,7 @@ func validateTrafficEncap(t *testing.T, captureFile *os.File, outDstIP []string,
 	t.Log("Validate traffic non decap routes")
 	pcapFileHandle, err := pcap.OpenOffline(captureFile.Name())
 	if err != nil {
-		log.Fatal(err)
+		t.Fatalf("validateTrafficEncap: failed to open pcap file: %v\n", err)
 	}
 	defer pcapFileHandle.Close()
 	var packetCheckCount uint32 = 0
@@ -1844,16 +1925,17 @@ func validateTrafficEncap(t *testing.T, captureFile *os.File, outDstIP []string,
 		if ipLayer == nil {
 			continue
 		}
-		if packetCheckCount >= 5 {
-			break
-		}
-		packetCheckCount++
 		ipPacket, _ := ipLayer.(*layers.IPv4)
 		innerPacket := gopacket.NewPacket(ipPacket.Payload, ipPacket.NextLayerType(), gopacket.Default)
 		ipInnerLayer := innerPacket.Layer(layers.LayerTypeIPv4)
 		if ipInnerLayer != nil {
+			ipInnerPacket, _ := ipInnerLayer.(*layers.IPv4)
+			if ipInnerPacket.DstIP.String() != innerIP {
+				continue
+			}
+			packetCheckCount++
 			if len(outDstIP) == 2 {
-				if ipPacket.DstIP.String() != outDstIP[0] || ipPacket.DstIP.String() != outDstIP[1] {
+				if ipPacket.DstIP.String() != outDstIP[0] && ipPacket.DstIP.String() != outDstIP[1] {
 					t.Errorf("Packets are not encapsulated as expected")
 				}
 			} else {
@@ -1862,7 +1944,9 @@ func validateTrafficEncap(t *testing.T, captureFile *os.File, outDstIP []string,
 				}
 			}
 			t.Logf("Traffic for encap routes passed")
-			break
+			if packetCheckCount >= 5 {
+				break
+			}
 		}
 	}
 	if packetCheckCount == 0 {
@@ -1959,31 +2043,32 @@ func testGribiDecapMatchSrcProtoNoMatchDSCP(ctx context.Context, t *testing.T, d
 						outHdrSrcIP: ipv4OuterSrc111,
 						outHdrDstIP: ipv4OuterDst111,
 						outHdrDscp:  []uint32{dscpEncapNoMatch},
-						outHdrEcn:   []uint32{ecnCapable1},
+						outHdrEcn:   []uint32{ecnCongestionExperienced},
 						isInnHdrV4:  true,
 						InnHdrSrcIP: atePort1.IPv4,
 						InnHdrDstIP: ipv4InnerDst,
-						inHdrDscp:   []uint32{dscpEncapA1},               // Different than outer DSCP
-						inHdrEcn:    []uint32{ecnCongestionExperienced}}) // Different than outer ECN
+						inHdrDscp:   []uint32{dscpEncapNoMatch},
+						inHdrEcn:    []uint32{ecnCapable1}})
 
 					flow2 := createFlow(&flowArgs{flowName: flow6in4,
 						outHdrSrcIP:   ipv4OuterSrc111,
 						outHdrDstIP:   ipv4OuterDst111,
 						outHdrDscp:    []uint32{dscpEncapNoMatch},
-						outHdrEcn:     []uint32{ecnCapable1},
+						outHdrEcn:     []uint32{ecnCongestionExperienced},
 						isInnHdrV4:    false,
 						InnHdrSrcIPv6: atePort1.IPv6,
 						InnHdrDstIPv6: ipv6InnerDst,
-						inHdrDscp:     []uint32{dscpEncapA1},               // Different than outer DSCP
-						inHdrEcn:      []uint32{ecnCongestionExperienced}}) // Different than outer ECN
+						inHdrDscp:     []uint32{dscpEncapNoMatch},
+						inHdrEcn:      []uint32{ecnCapable1}})
 
 					sendTraffic(t, args, portList, []gosnappi.Flow{flow1, flow2})
 					verifyTraffic(t, args, []string{flow4in4, flow6in4}, !wantLoss)
 					captureAndValidatePackets(t, args, &packetValidation{portName: portList[0],
 						outDstIP:      []string{ipv4OuterDst111},
 						inHdrIP:       ipv4InnerDst,
-						inHdrDscp:     dscpEncapNoMatch, // We expect the outer DSCP to be copied to the inner packet.
-						inHdrEcn:      ecnCapable1,      // We expect the outer ECN to be copied to the inner packet.
+						inHdrIPv6:     ipv6InnerDst,
+						inHdrDscp:     dscpEncapNoMatch,
+						inHdrEcn:      ecnCongestionExperienced, // IF packet has marked ECN 11, it will be copied to outer HDR
 						validateTTL:   true,
 						validateDecap: true})
 				})
@@ -2074,6 +2159,7 @@ func testGribiDecapMatchSrcProtoDSCP(ctx context.Context, t *testing.T, dut *ond
 					captureAndValidatePackets(t, args, &packetValidation{portName: portList[0],
 						outDstIP:      []string{ipv4OuterDst111},
 						inHdrIP:       ipv4InnerDstNoEncap,
+						inHdrIPv6:     ipv6InnerDstNoEncap,
 						inHdrDscp:     dscpEncapA1,
 						inHdrEcn:      ecnCapable2,
 						validateTTL:   true,
@@ -2136,6 +2222,7 @@ func testGribiDecapMixedLenPref(ctx context.Context, t *testing.T, dut *ondatra.
 		captureAndValidatePackets(t, args, &packetValidation{portName: portList[0],
 			outDstIP:      []string{traffiDstIP1},
 			inHdrIP:       ipv4InnerDst,
+			inHdrIPv6:     ipv6InnerDst,
 			inHdrDscp:     dscpEncapNoMatch,
 			inHdrEcn:      ecnNotCapable,
 			validateTTL:   false,

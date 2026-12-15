@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/openconfig/featureprofiles/internal/attrs"
 	"github.com/openconfig/featureprofiles/internal/cfgplugins"
 	"github.com/openconfig/featureprofiles/internal/components"
 	"github.com/openconfig/featureprofiles/internal/deviations"
@@ -29,17 +28,7 @@ const (
 )
 
 var (
-	dutPort1 = attrs.Attributes{
-		Desc:    "dutPort1",
-		IPv4:    "192.0.2.1",
-		IPv4Len: 30,
-	}
-	dutPort2 = attrs.Attributes{
-		Desc:    "dutPort2",
-		IPv4:    "192.0.2.5",
-		IPv4Len: 30,
-	}
-	operationalModeFlag = flag.Int("operational_mode", 5, "vendor-specific operational-mode for the channel")
+	operationalModeFlag = flag.Int("operational_mode", 0, "vendor-specific operational-mode for the channel")
 	operationalMode     uint16
 )
 
@@ -55,28 +44,22 @@ func TestMain(m *testing.M) {
 
 func Test400ZRLogicalChannels(t *testing.T) {
 	dut := ondatra.DUT(t, "dut")
-	if operationalModeFlag != nil {
-		operationalMode = uint16(*operationalModeFlag)
-	} else {
-		t.Fatalf("Please specify the vendor-specific operational-mode flag")
-	}
 	p1 := dut.Port(t, "port1")
 	p2 := dut.Port(t, "port2")
 
 	fptest.ConfigureDefaultNetworkInstance(t, dut)
-
-	gnmi.Replace(t, dut, gnmi.OC().Interface(p1.Name()).Config(), dutPort1.NewOCInterface(p1.Name(), dut))
-	gnmi.Replace(t, dut, gnmi.OC().Interface(p2.Name()).Config(), dutPort2.NewOCInterface(p2.Name(), dut))
+	operationalMode = uint16(*operationalModeFlag)
+	operationalMode = cfgplugins.InterfaceInitialize(t, dut, operationalMode)
+	cfgplugins.InterfaceConfig(t, dut, p1)
+	cfgplugins.InterfaceConfig(t, dut, p2)
 
 	oc1 := components.OpticalChannelComponentFromPort(t, dut, p1)
 	oc2 := components.OpticalChannelComponentFromPort(t, dut, p2)
 	tr1 := gnmi.Get(t, dut, gnmi.OC().Interface(p1.Name()).Transceiver().State())
 	tr2 := gnmi.Get(t, dut, gnmi.OC().Interface(p2.Name()).Transceiver().State())
 
-	cfgplugins.ConfigOpticalChannel(t, dut, oc1, frequency, targetOutputPower, operationalMode)
 	cfgplugins.ConfigOTNChannel(t, dut, oc1, otnIndex1, ethernetIndex1)
 	cfgplugins.ConfigETHChannel(t, dut, p1.Name(), tr1, otnIndex1, ethernetIndex1)
-	cfgplugins.ConfigOpticalChannel(t, dut, oc2, frequency, targetOutputPower, operationalMode)
 	cfgplugins.ConfigOTNChannel(t, dut, oc2, otnIndex2, ethernetIndex2)
 	cfgplugins.ConfigETHChannel(t, dut, p2.Name(), tr2, otnIndex2, ethernetIndex2)
 
@@ -127,6 +110,11 @@ func validateEthernetChannelTelemetry(t *testing.T, dut *ondatra.DUTDevice, otnC
 			desc: "Trib Protocol",
 			got:  ec.GetTribProtocol().String(),
 			want: oc.TransportTypes_TRIBUTARY_PROTOCOL_TYPE_PROT_400GE.String(),
+		},
+		{
+			desc: "Loopback Mode",
+			got:  ec.GetLoopbackMode().String(),
+			want: oc.TerminalDevice_LoopbackModeType_NONE.String(),
 		},
 	}
 	var assignmentIndexTestcases []testcase
@@ -199,6 +187,11 @@ func validateOTNChannelTelemetry(t *testing.T, dut *ondatra.DUTDevice, otnChIdx 
 			got:  cc.GetLogicalChannelType().String(),
 			want: oc.TransportTypes_LOGICAL_ELEMENT_PROTOCOL_TYPE_PROT_OTN.String(),
 		},
+		{
+			desc: "Loopback Mode",
+			got:  cc.GetLoopbackMode().String(),
+			want: oc.TerminalDevice_LoopbackModeType_NONE.String(),
+		},
 	}
 	var opticalChannelAssignmentIndexTestcases []testcase
 
@@ -237,31 +230,32 @@ func validateOTNChannelTelemetry(t *testing.T, dut *ondatra.DUTDevice, otnChIdx 
 	}
 	tcs = append(tcs, opticalChannelAssignmentIndexTestcases...)
 
-	if !deviations.OTNChannelTribUnsupported(dut) {
+	if deviations.OTNToETHAssignment(dut) {
+		ethAssignmentIndex := uint32(index + 1)
 		logicalChannelAssignmentTestcases := []testcase{
 			{
 				desc: "Ethernet Assignment: Index",
-				got:  cc.GetAssignment(1).GetIndex(),
-				want: uint32(1),
+				got:  cc.GetAssignment(ethAssignmentIndex).GetIndex(),
+				want: ethAssignmentIndex,
 			},
 			{
 				desc: "Ethernet Assignment: Logical Channel",
-				got:  cc.GetAssignment(1).GetLogicalChannel(),
+				got:  cc.GetAssignment(ethAssignmentIndex).GetLogicalChannel(),
 				want: ethChIdx,
 			},
 			{
 				desc: "Ethernet Assignment: Description",
-				got:  cc.GetAssignment(1).GetDescription(),
+				got:  cc.GetAssignment(ethAssignmentIndex).GetDescription(),
 				want: "OTN to ETH",
 			},
 			{
 				desc: "Ethernet Assignment: Allocation",
-				got:  cc.GetAssignment(1).GetAllocation(),
+				got:  cc.GetAssignment(ethAssignmentIndex).GetAllocation(),
 				want: float64(400),
 			},
 			{
 				desc: "Ethernet Assignment: Type",
-				got:  cc.GetAssignment(1).GetAssignmentType().String(),
+				got:  cc.GetAssignment(ethAssignmentIndex).GetAssignmentType().String(),
 				want: oc.Assignment_AssignmentType_LOGICAL_CHANNEL.String(),
 			},
 		}

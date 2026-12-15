@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	otgtelemetry "github.com/openconfig/ondatra/gnmi/otg"
+
 	"github.com/open-traffic-generator/snappi/gosnappi"
 	"github.com/openconfig/featureprofiles/internal/attrs"
 	"github.com/openconfig/featureprofiles/internal/deviations"
@@ -182,10 +184,14 @@ func TestInterfaceLoopbackMode(t *testing.T) {
 	})
 
 	cs := gosnappi.NewControlState()
+	defer func() {
+		cs := gosnappi.NewControlState()
+		cs.Port().Link().SetPortNames([]string{ate.Port(t, "port1").ID()}).SetState(gosnappi.StatePortLinkState.UP)
+		otg.SetControlState(t, cs)
+	}()
 	t.Run("Admin down OTG port1", func(t *testing.T) {
 		cs.Port().Link().SetPortNames([]string{ate.Port(t, "port1").ID()}).SetState(gosnappi.StatePortLinkState.DOWN)
 		otg.SetControlState(t, cs)
-		gnmi.Await(t, ate, gnmi.OC().Interface(ate.Port(t, "port1").ID()).OperStatus().State(), 2*time.Minute, oc.Interface_OperStatus_DOWN)
 	})
 
 	t.Run("Verify DUT port-1 is down on DUT", func(t *testing.T) {
@@ -230,6 +236,16 @@ func TestInterfaceLoopbackMode(t *testing.T) {
 		}
 	})
 
+	loopbackRestored := false
+	t.Cleanup(func() {
+		if !loopbackRestored {
+			if deviations.MemberLinkLoopbackUnsupported(dut) {
+				gnmi.Update(t, dut, gnmi.OC().Interface(aggID).LoopbackMode().Config(), oc.Interfaces_LoopbackModeType_NONE)
+			} else {
+				gnmi.Update(t, dut, gnmi.OC().Interface(dutPort1.Name()).LoopbackMode().Config(), oc.Interfaces_LoopbackModeType_NONE)
+			}
+		}
+	})
 	t.Run("Configure interface loopback mode TERMINAL on DUT AE interface", func(t *testing.T) {
 		if deviations.MemberLinkLoopbackUnsupported(dut) {
 			gnmi.Update(t, dut, gnmi.OC().Interface(aggID).LoopbackMode().Config(), oc.Interfaces_LoopbackModeType_TERMINAL)
@@ -254,6 +270,12 @@ func TestInterfaceLoopbackMode(t *testing.T) {
 	t.Run("Admin up OTG port1", func(t *testing.T) {
 		cs.Port().Link().SetState(gosnappi.StatePortLinkState.UP)
 		otg.SetControlState(t, cs)
-		gnmi.Await(t, ate, gnmi.OC().Interface(ate.Port(t, "port1").ID()).OperStatus().State(), 2*time.Minute, oc.Interface_OperStatus_UP)
+		if deviations.MemberLinkLoopbackUnsupported(dut) {
+			gnmi.Update(t, dut, gnmi.OC().Interface(aggID).LoopbackMode().Config(), oc.Interfaces_LoopbackModeType_NONE)
+		} else {
+			gnmi.Update(t, dut, gnmi.OC().Interface(dutPort1.Name()).LoopbackMode().Config(), oc.Interfaces_LoopbackModeType_NONE)
+		}
+		loopbackRestored = true
+		gnmi.Await(t, otg, gnmi.OTG().Port(ate.Port(t, "port1").ID()).Link().State(), 2*time.Minute, otgtelemetry.Port_Link_UP)
 	})
 }

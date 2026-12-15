@@ -22,12 +22,17 @@ import (
 
 	"github.com/openconfig/featureprofiles/internal/deviations"
 	"github.com/openconfig/featureprofiles/internal/fptest"
+	"github.com/openconfig/featureprofiles/internal/helpers"
+	"github.com/openconfig/featureprofiles/internal/security/acctz"
 	acctzpb "github.com/openconfig/gnsi/acctz"
 	"github.com/openconfig/ondatra"
 	"github.com/openconfig/ondatra/gnmi"
 	"github.com/openconfig/ondatra/gnmi/oc"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+const maxNIs = 100
 
 func TestMain(m *testing.M) {
 	fptest.RunTests(m)
@@ -43,63 +48,104 @@ func sendOversizedPayload(t *testing.T, dut *ondatra.DUTDevice) {
 	// giant set of network instances + static routes which should hopefully work for everyone.
 	ocRoot := &oc.Root{}
 
-	for i := 0; i < 50; i++ {
+	numNIs := maxNIs
+	if dut.Vendor() == ondatra.CISCO {
+		numNIs = 150
+	}
+	for i := 0; i < numNIs; i++ {
 		ni := ocRoot.GetOrCreateNetworkInstance(fmt.Sprintf("acctz-test-ni-%d", i))
 		ni.SetDescription("This is a pointlessly long description in order to make the payload bigger.")
 		ni.SetType(oc.NetworkInstanceTypes_NETWORK_INSTANCE_TYPE_L3VRF)
 		staticProtocol := ni.GetOrCreateProtocol(oc.PolicyTypes_INSTALL_PROTOCOL_TYPE_STATIC, deviations.StaticProtocolName(dut))
 		nhAddress := fmt.Sprintf("192.%d.2.1", i)
-		for j := 0; j < 254; j++ {
+		nstatRoutes := 0
+		switch dut.Vendor() {
+		case ondatra.JUNIPER:
+			nstatRoutes = 1
+		default:
+			nstatRoutes = 254
+		}
+		for j := 0; j < nstatRoutes; j++ {
 			sr1 := staticProtocol.GetOrCreateStatic(fmt.Sprintf("10.%d.0.0/24", j))
 			nh1 := sr1.GetOrCreateNextHop("0")
 			nh1.NextHop = oc.UnionString(nhAddress)
 		}
 	}
-	gnmi.Update(t, dut, gnmi.OC().Config(), ocRoot)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	gnmiClient, err := dut.RawAPIs().BindingDUT().DialGNMI(ctx, grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(45000000), grpc.MaxCallSendMsgSize(45000000)))
+	if err != nil {
+		t.Fatalf("Failed to dial gNMI with custom message size: %v", err)
+	}
+	t.Cleanup(func() {
+		batch := &gnmi.SetBatch{}
+		for i := 0; i < numNIs; i++ {
+			gnmi.BatchDelete(batch, gnmi.OC().NetworkInstance(fmt.Sprintf("acctz-test-ni-%d", i)).Config())
+		}
+		batch.Set(t, dut)
+	})
+	gnmi.Update(t, dut.GNMIOpts().WithClient(gnmiClient), gnmi.OC().Config(), ocRoot)
 }
 
 func TestAccountzRecordPayloadTruncation(t *testing.T) {
 	dut := ondatra.DUT(t, "dut")
-	startTime := time.Now()
-	sendOversizedPayload(t, dut)
-	acctzClient := dut.RawAPIs().GNSI(t).AcctzStream()
 
-	acctzSubClient, err := acctzClient.RecordSubscribe(context.Background(), &acctzpb.RecordRequest{
-		Timestamp: timestamppb.New(startTime),
-	})
-	if err != nil {
-		t.Fatalf("Failed getting accountz record subscribe client, error: %s", err)
+	const queueSize = 100
+	const historyMemory = 100
+
+	switch dut.Vendor() {
+	case ondatra.CISCO:
+		communitySetCLIConfig := fmt.Sprintf("grpc \n aaa accounting queue-size %d\n aaa accounting history-memory %d \n!\nrouter static\n maximum path ipv4 140000\n!", queueSize, historyMemory)
+		helpers.GnmiCLIConfig(t, dut, communitySetCLIConfig)
 	}
-	for {
-		r := make(chan recordRequestResult)
-		go func(r chan recordRequestResult) {
-			var response *acctzpb.RecordResponse
-			response, err = acctzSubClient.Recv()
-			if err != nil {
-				r <- recordRequestResult{
-					err: err,
-				}
+
+	// Get the current time from the router via gNMI to avoid clock skew issues.
+	startTime := helpers.GetRouterTime(t, dut)
+	requestTimestamp := timestamppb.New(startTime.Truncate(time.Second))
+	request := &acctzpb.RecordRequest{
+		Timestamp: requestTimestamp,
+	}
+
+	// Keep the subscription alive while sendOversizedPayload() executes,
+	// and cancel it on test exit to avoid leaking the stream/goroutine.
+	subCtx, subCancel := context.WithCancel(t.Context())
+	defer subCancel()
+
+	acctzClient := dut.RawAPIs().GNSI(t).AcctzStream()
+	t.Logf("Sending acctz record subscribe request: %s", acctz.PrettyPrint(request))
+	acctzSubClient, err := acctzClient.RecordSubscribe(subCtx, request, grpc.MaxCallRecvMsgSize(45000000))
+	if err != nil {
+		t.Fatalf("Failed to subscribe to acctz records: %v", err)
+	}
+	defer acctzSubClient.CloseSend()
+
+	sendOversizedPayload(t, dut)
+
+	// Start the 2-minute timeout only for receiving the acctz record after the gNMI Set completes.
+	recvCtx, recvCancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer recvCancel()
+
+	recordChan := make(chan recordRequestResult)
+	go func() {
+		for {
+			resp, err := acctzSubClient.Recv()
+			res := recordRequestResult{record: resp, err: err}
+			select {
+			case recordChan <- res:
+			case <-recvCtx.Done():
 				return
 			}
-
-			r <- recordRequestResult{
-				record: response,
-				err:    err,
+			if err != nil {
+				return
 			}
-		}(r)
-		var done bool
-		var resp recordRequestResult
-
-		select {
-		case rr := <-r:
-			resp = rr
-			if resp.err != nil {
-				t.Fatalf("Failed receiving record response, error: %s", resp.err)
-			}
-		case <-time.After(30 * time.Second):
-			done = true
 		}
-		if done {
+	}()
+
+	for {
+		var resp recordRequestResult
+		select {
+		case resp = <-recordChan:
+		case <-recvCtx.Done():
 			t.Fatal("Done receiving records and did not find our record...")
 		}
 
@@ -107,20 +153,29 @@ func TestAccountzRecordPayloadTruncation(t *testing.T) {
 			t.Fatalf("Failed receiving record response, error: %s", resp.err)
 		}
 
+		t.Logf("Received record: %v", acctz.PrettyPrint(resp.record))
+
 		grpcServiceRecord := resp.record.GetGrpcService()
+		if grpcServiceRecord == nil {
+			continue
+		}
 
 		if grpcServiceRecord.GetServiceType() != acctzpb.GrpcService_GRPC_SERVICE_TYPE_GNMI {
-			// Not our gnmi set, nothing to see here.
+			t.Logf("Not our gnmi set, service type: %v", grpcServiceRecord.GetServiceType())
 			continue
 		}
 
-		if grpcServiceRecord.RpcName != "/gnmi.gNMI/Set" {
+		if grpcServiceRecord.GetRpcName() != "/gnmi.gNMI/Set" {
+			t.Logf("Not our gnmi set, rpc name: %v", grpcServiceRecord.GetRpcName())
 			continue
 		}
 
-		if grpcServiceRecord.GetPayloadIstruncated() {
-			t.Log("Found truncated payload of gnmi.Set after start timestamp, success!")
-			break
+		if !grpcServiceRecord.GetPayloadIstruncated() {
+			t.Log("Found our record, but it is not truncated...")
+			continue
 		}
+
+		t.Logf("Found truncated record: %v", acctz.PrettyPrint(resp.record))
+		break
 	}
 }

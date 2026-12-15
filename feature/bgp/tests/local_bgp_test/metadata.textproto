@@ -4,7 +4,7 @@
 uuid: "78ceceb4-cd33-4d4c-b5aa-b7844d4dd4f1"
 plan_id: "RT-1.7"
 description: "Local BGP Test"
-testbed: TESTBED_DUT_DUT_4LINKS
+testbed: TESTBED_DUT_DUT_2LINKS
 platform_exceptions: {
   platform: {
     vendor: CISCO
@@ -13,6 +13,7 @@ platform_exceptions: {
     ipv4_missing_enabled: true
     missing_bgp_last_notification_error_code: true
     connect_retry: true
+    bgp_rpl_directly_under_peer_group_unsupported: true
   }
 }
 platform_exceptions: {

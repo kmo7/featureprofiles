@@ -76,6 +76,9 @@ func TestOverloadBit(t *testing.T) {
 		GetGlobal().
 		GetOrCreateLspBit().
 		GetOrCreateOverloadBit().SetBit = ygot.Bool(true)
+	t.Cleanup(func() {
+		gnmi.Replace(t, ts.DUT, setBit.Config(), false)
+	})
 	ts.PushDUT(context.Background(), t)
 	if err := check.Equal(overloads.State(), uint32(olVal+1)).AwaitFor(time.Second*10, ts.DUTClient); err != nil {
 		t.Error(err)
@@ -108,7 +111,7 @@ func TestMetric(t *testing.T) {
 	configuredMetric := uint32(100)
 	otg := ts.ATE.OTG()
 	isisIntfName := ts.DUT.Port(t, "port1").Name()
-	if deviations.ExplicitInterfaceInDefaultVRF(ts.DUT) {
+	if deviations.ExplicitInterfaceInDefaultVRF(ts.DUT) || deviations.InterfaceRefInterfaceIDFormat(ts.DUT) {
 		isisIntfName = ts.DUT.Port(t, "port1").Name() + ".0"
 	}
 	ts.DUTConf.GetNetworkInstance(deviations.DefaultNetworkInstance(ts.DUT)).GetProtocol(isissession.PTISIS, isissession.ISISName).GetIsis().
